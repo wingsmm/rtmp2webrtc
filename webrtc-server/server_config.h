@@ -1,0 +1,54 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <boost/utility/string_view.hpp>
+
+class ServerConfig {  
+ public:  
+  // 获取类的单例引用  
+  static ServerConfig& GetInstance();  
+  
+  // 从JSON文件中加载配置  
+  bool Load(boost::string_view json_file_name);  
+  
+  // 获取服务器的IP地址  
+  const std::string& GetIp() const;  
+  
+  // 获取对外宣布的IP地址（可能用于NAT穿透等场景）  
+  const std::string& GetAnnouncedIp() const;  
+  
+  // 获取信令服务器的端口号  
+  uint16_t GetSignalingServerPort() const;  
+  
+  // 获取WebRTC使用的最大端口号  
+  uint16_t GetWebRtcMaxPort() const;  
+  
+  // 获取WebRTC使用的最小端口号  
+  uint16_t GetWebRtcMinPort() const;  
+  
+  // 获取是否启用GOP缓存的标志  
+  bool GetEnableGopCache() const;  
+  
+ private:  
+  // 私有构造函数，确保单例模式  
+  ServerConfig() = default;  
+  
+  // 服务器IP地址  
+  std::string ip_;  
+  
+  // 对外宣布的IP地址  
+  std::string announced_ip_;  
+  
+  // 信令服务器端口号  
+  uint16_t signaling_server_port_;  
+  
+  // WebRTC使用的最大端口号  
+  uint16_t webrtc_max_port_;  
+  
+  // WebRTC使用的最小端口号  
+  uint16_t webrtc_min_port_;  
+  
+  // 是否启用GOP缓存的标志  
+  bool enable_gop_cache_;  
+};
