@@ -17,6 +17,7 @@ bool ServerConfig::Load(std::string_view json_file_name) {
     webrtc_min_port_ = toml::find<uint16_t>(data, "webrtcMinPort");
     webrtc_max_port_ = toml::find<uint16_t>(data, "webrtcMaxPort");
     enable_gop_cache_ = toml::find<bool>(data, "enableGopCache");
+    log_level_ = data.contains("logLevel") ? toml::find<std::string>(data, "logLevel") : "info";
   } catch (...) {
     spdlog::error("Parse config file failed.");
     return false;
@@ -47,4 +48,8 @@ uint16_t ServerConfig::GetWebRtcMinPort() const {
 
 bool ServerConfig::GetEnableGopCache() const {
   return enable_gop_cache_;
+}
+
+const std::string& ServerConfig::GetLogLevel() const {
+  return log_level_;
 }

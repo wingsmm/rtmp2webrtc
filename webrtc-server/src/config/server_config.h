@@ -30,6 +30,9 @@ class ServerConfig {
   // 获取是否启用GOP缓存的标志  
   bool GetEnableGopCache() const;  
   
+  // 获取日志级别
+  const std::string& GetLogLevel() const;
+  
  private:  
   // 私有构造函数，确保单例模式  
   ServerConfig() = default;  
@@ -51,4 +54,7 @@ class ServerConfig {
   
   // 是否启用GOP缓存的标志  
   bool enable_gop_cache_;  
+  
+  // 日志级别
+  std::string log_level_;
 };

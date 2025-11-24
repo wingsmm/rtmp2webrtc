@@ -37,3 +37,9 @@ webrtc-server/3rdparty/
 webrtc-server/thirdparty/
 other/
 data/
+docs/
+# Cursor IDE
+.cursor/
+.cursorignore
+.cursorindexingignore
+.cursorrules

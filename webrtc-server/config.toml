@@ -6,3 +6,5 @@ signalingServerPort = 8000
 webrtcMinPort = 10000
 webrtcMaxPort = 65535
 enableGopCache = true
+# Log level (case-insensitive): trace, debug, info, warn, error/err, critical, off
+logLevel = "info"

@@ -1,5 +1,6 @@
 #include <sys/resource.h>
 
+#include <algorithm>
 #include <iostream>
 #include <vector>
 
@@ -13,21 +14,34 @@
 #include "srtp_session.h"
 #include "webrtc_transport_manager.h"
 
+// 将字符串转换为日志级别
+static spdlog::level::level_enum StringToLogLevel(const std::string& level) {
+  std::string lower = level;
+  std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+  
+  if (lower == "trace") return spdlog::level::trace;
+  if (lower == "debug") return spdlog::level::debug;
+  if (lower == "info") return spdlog::level::info;
+  if (lower == "warn") return spdlog::level::warn;
+  if (lower == "error" || lower == "err") return spdlog::level::err;
+  if (lower == "critical") return spdlog::level::critical;
+  if (lower == "off") return spdlog::level::off;
+  return spdlog::level::info;
+}
+
 int main(int argc, char* argv[]) {
-  // 根据是否定义NDEBUG宏设置日志级别  
-#ifdef NDEBUG
-  spdlog::set_level(spdlog::level::info);
-#else
+#ifndef NDEBUG
   rlimit l = {RLIM_INFINITY, RLIM_INFINITY};
   setrlimit(RLIMIT_CORE, &l);
-  spdlog::set_level(spdlog::level::debug);
 #endif
 
-  // 加载配置文件  
-  if (!ServerConfig::GetInstance().Load("../config.toml")) {
-    spdlog::error("Failed to load config file.");
+  std::string config_file = argc > 1 ? argv[1] : "./config.toml";
+  if (!ServerConfig::GetInstance().Load(config_file)) {
+    std::cerr << "Failed to load config file: " << config_file << std::endl;
     return EXIT_FAILURE;
   }
+
+  spdlog::set_level(StringToLogLevel(ServerConfig::GetInstance().GetLogLevel()));
 
   // 启动WebRTC传输管理器 
   WebrtcTransportManager::GetInstance().Start();
