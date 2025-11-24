@@ -26,6 +26,9 @@ bool ServerConfig::Load(std::string_view json_file_name) {
     // rtmpTimeout 为可选字段，如果不存在则使用默认值 10 秒
     rtmp_timeout_seconds_ = data.contains("rtmpTimeout") 
         ? toml::find<int>(data, "rtmpTimeout") : 10;
+    // gopCacheMaxSize 为可选字段，如果不存在则使用默认值 1000
+    gop_cache_max_size_ = data.contains("gopCacheMaxSize") 
+        ? toml::find<size_t>(data, "gopCacheMaxSize") : 1000;
   } catch (...) {
     spdlog::error("Parse config file failed.");
     return false;
@@ -72,4 +75,8 @@ int ServerConfig::GetLogSamplingInterval() const {
 
 int ServerConfig::GetRtmpTimeout() const {
   return rtmp_timeout_seconds_;
+}
+
+size_t ServerConfig::GetGopCacheMaxSize() const {
+  return gop_cache_max_size_;
 }

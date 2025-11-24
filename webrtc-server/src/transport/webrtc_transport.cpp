@@ -526,9 +526,9 @@ void WebrtcTransport::OnUdpSocketDataReceive(uint8_t* data,
 void WebrtcTransport::ProcessUdpDataInOwnThread(uint8_t* data,
                                                 size_t len,
                                                 const udp::endpoint& remote_ep) {
-  spdlog::info("WebrtcTransport: processing {} bytes from {}:{}, use_shared={}, selected_port={}", 
-               len, remote_ep.address().to_string(), remote_ep.port(),
-               use_shared_socket_, selected_endpoint_.port());
+  // spdlog::info("WebrtcTransport: processing {} bytes from {}:{}, use_shared={}, selected_port={}", 
+  //              len, remote_ep.address().to_string(), remote_ep.port(),
+  //              use_shared_socket_, selected_endpoint_.port());
   
   // 如果是共享 socket 模式，在收到第一个数据包时注册 endpoint
   if (use_shared_socket_ && selected_endpoint_.port() == 0) {
@@ -539,7 +539,7 @@ void WebrtcTransport::ProcessUdpDataInOwnThread(uint8_t* data,
   }
   
   if (StunMessage::IsStun(data, len)) {
-    spdlog::info("WebrtcTransport: processing STUN message");
+    // spdlog::debug("WebrtcTransport: processing STUN message");  // 注释掉，避免日志刷屏
     udp::endpoint ep_mutable = remote_ep;
     ice_lite_->ProcessStunMessage(data, len, &ep_mutable);
   } else if (DtlsContext::IsDtls(data, len)) {

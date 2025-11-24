@@ -141,15 +141,15 @@ void SharedUdpSocket::Stop() {
 }
 
 void SharedUdpSocket::OnUdpSocketDataReceive(uint8_t* data, size_t len, udp::endpoint* remote_ep) {
-  spdlog::info("SharedUdpSocket: received {} bytes from {}:{}", 
-               len, remote_ep->address().to_string(), remote_ep->port());
+  // spdlog::info("SharedUdpSocket: received {} bytes from {}:{}", 
+  //              len, remote_ep->address().to_string(), remote_ep->port());
   
   std::lock_guard<std::mutex> lock(routing_table_mutex_);
   std::string key = EndpointToKey(*remote_ep);
   auto it = routing_table_.find(key);
   if (it != routing_table_.end()) {
     // 精确匹配：路由到对应的客户端
-    spdlog::debug("Routing to registered client: {}", key);
+    // spdlog::debug("Routing to registered client: {}", key);
     it->second->OnUdpSocketDataReceive(data, len, remote_ep);
   } else {
     // 未注册的客户端，可能是新的 ICE 连接

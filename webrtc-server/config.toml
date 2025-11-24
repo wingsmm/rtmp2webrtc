@@ -11,6 +11,9 @@ webrtcPort = 0
 webrtcMinPort = 10000
 webrtcMaxPort = 65535
 enableGopCache = true
+# GOP 缓存最大大小（包数量，默认 1000）
+# 当缓存超过此大小时，会自动删除最旧的包（FIFO 淘汰策略）
+gopCacheMaxSize = 1000
 # Log level (case-insensitive): trace, debug, info, warn, error/err, critical, off
 logLevel = "info"
 # Log sampling interval in seconds (default: 5)

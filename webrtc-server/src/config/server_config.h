@@ -42,6 +42,9 @@ class ServerConfig {
   // 获取 RTMP 连接超时时间（秒）
   int GetRtmpTimeout() const;
   
+  // 获取 GOP 缓存最大大小（包数量）
+  size_t GetGopCacheMaxSize() const;
+  
  private:  
   // 私有构造函数，确保单例模式  
   ServerConfig() = default;  
@@ -75,4 +78,7 @@ class ServerConfig {
   
   // RTMP 连接超时时间（秒）
   int rtmp_timeout_seconds_;
+  
+  // GOP 缓存最大大小（包数量，默认 1000）
+  size_t gop_cache_max_size_;
 };

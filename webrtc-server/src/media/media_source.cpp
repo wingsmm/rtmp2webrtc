@@ -37,6 +37,11 @@ bool MediaSource::Open(std::string_view url) {
   // 重置停止标志，允许重新打开
   stopped_ = false;
   closed_ = false;
+  
+  // 从配置中读取 GOP 缓存最大大小并设置
+  size_t max_cache_size = ServerConfig::GetInstance().GetGopCacheMaxSize();
+  gop_cache_.SetMaxCacheSize(max_cache_size);
+  spdlog::debug("GopCache: max cache size set to {} packets", max_cache_size);
 
   ScopeGuard guard([this] {
     Stop();
@@ -150,8 +155,12 @@ void MediaSource::RegisterObserver(Observer* observer) {
 void MediaSource::CheckNewObserver() {
   std::lock_guard<std::mutex> guard(observers_mutex_);
   auto cached_packets = gop_cache_.GetCachedPackets();
+  size_t cache_size = cached_packets.size();
 
   for (auto iter : new_observers_) {
+    if (cache_size > 0) {
+      spdlog::debug("GopCache: sending {} cached packets to new observer", cache_size);
+    }
     for (auto packet : cached_packets) {
       iter->OnMediaPacketGenerated(packet);
     }
