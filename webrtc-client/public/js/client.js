@@ -47,26 +47,34 @@ class WebrtcStreamClient extends EventDispatcher {
    * @param {*} streamId 
    */
   async connect(streamId) {
+    console.log("Frontend: WebRTC client connecting, streamId:", streamId);
     this.pc = new RTCPeerConnection(null);
     this.pc.addTransceiver("video", { direction: "recvonly" });
     this.pc.addTransceiver("audio", { direction: "recvonly" });
     this.pc.onaddstream = this._onaddstream.bind(this);
     const offer = await this.pc.createOffer();
     await this.pc.setLocalDescription(offer);
+    console.log("Frontend: WebRTC offer created, sending to server");
 
     var addr = "http://" + this.signallingServerIp + ":" + this.signallingServerPort + "/play";
     let res = await this._makeAjaxCall('POST', { streamId: streamId, offer: offer.sdp }, addr);
 
-    if (!res.error)
+    if (!res.error) {
+      console.log("Frontend: WebRTC connection established successfully");
       this._gotAnswer(res.answer);
-    else
-      console.log("Connect failed.");
+    } else {
+      console.error("Frontend: WebRTC connection failed, error:", res.error);
+    }
   }
 
   close() {
     if (this.pc) {
+      console.log("Frontend: Closing RTCPeerConnection");
       this.pc.close();
       this.pc = null;
+      console.log("Frontend: RTCPeerConnection closed");
+    } else {
+      console.log("Frontend: RTCPeerConnection already closed or not initialized");
     }
   }
 

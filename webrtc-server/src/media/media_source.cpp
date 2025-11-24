@@ -99,15 +99,46 @@ const std::string& MediaSource::Url() const {
 }
 
 void MediaSource::RegisterObserver(Observer* observer) {
-  std::lock_guard<std::mutex> guard(observers_mutex_);
-  if (!ServerConfig::GetInstance().GetEnableGopCache()) {
-    auto result = std::find(observers_.begin(), observers_.end(), observer);
-    if (result == observers_.end())
-      observers_.push_back(observer);
-  } else {
-    auto result = std::find(new_observers_.begin(), new_observers_.end(), observer);
-    if (result == new_observers_.end())
-      new_observers_.push_back(observer);
+  bool need_reopen = false;
+  bool need_restart = false;
+  {
+    std::lock_guard<std::mutex> guard(observers_mutex_);
+    
+    // 检查是否需要重新打开流（如果stream_context_已经被关闭）
+    if (stream_context_ == nullptr && !url_.empty()) {
+      need_reopen = true;
+      closed_ = false;  // 重置closed_标志以允许重新打开
+    }
+    // 检查是否需要重新启动拉流线程（如果之前因为observers为空而停止，但stream_context_还存在且线程已结束）
+    else if (closed_ && stream_context_ != nullptr && !work_thread_.joinable()) {
+      need_restart = true;
+      closed_ = false;  // 重置closed_标志以允许重新启动
+    }
+    
+    if (!ServerConfig::GetInstance().GetEnableGopCache()) {
+      auto result = std::find(observers_.begin(), observers_.end(), observer);
+      if (result == observers_.end())
+        observers_.push_back(observer);
+    } else {
+      auto result = std::find(new_observers_.begin(), new_observers_.end(), observer);
+      if (result == new_observers_.end())
+        new_observers_.push_back(observer);
+    }
+  }
+  
+  // 如果需要重新打开流，先打开再启动
+  if (need_reopen) {
+    spdlog::info("MediaSource: Reopening stream due to new observer: {}", url_);
+    if (Open(url_)) {
+      Start();
+    } else {
+      spdlog::error("MediaSource: Failed to reopen stream: {}", url_);
+    }
+  }
+  // 如果需要重新启动，启动新的拉流线程
+  else if (need_restart) {
+    spdlog::info("MediaSource: Restarting stream due to new observer: {}", url_);
+    Start();
   }
 }
 
@@ -127,14 +158,27 @@ void MediaSource::CheckNewObserver() {
 }
 
 void MediaSource::DeregisterObserver(Observer* observer) {
-  std::lock_guard<std::mutex> guard(observers_mutex_);
-  auto result = std::find(observers_.begin(), observers_.end(), observer);
-  if (result != observers_.end())
-    observers_.erase(result);
-  if (ServerConfig::GetInstance().GetEnableGopCache()) {
-    auto result = std::find(new_observers_.begin(), new_observers_.end(), observer);
-    if (result != new_observers_.end())
-      new_observers_.erase(result);
+  bool should_stop = false;
+  {
+    std::lock_guard<std::mutex> guard(observers_mutex_);
+    auto result = std::find(observers_.begin(), observers_.end(), observer);
+    if (result != observers_.end())
+      observers_.erase(result);
+    if (ServerConfig::GetInstance().GetEnableGopCache()) {
+      auto result = std::find(new_observers_.begin(), new_observers_.end(), observer);
+      if (result != new_observers_.end())
+        new_observers_.erase(result);
+    }
+    
+    // 检查移除后是否所有观察者都断开了，如果是则停止拉流（无论GOP缓存是否启用）
+    if (observers_.empty() && new_observers_.empty()) {
+      should_stop = true;
+    }
+  }
+  
+  if (should_stop) {
+    spdlog::info("MediaSource: All observers disconnected, stopping stream to save resources: {}", url_);
+    Stop();  // 调用Stop()来完全关闭流，包括关闭stream_context_
   }
 }
 
@@ -147,6 +191,13 @@ void MediaSource::Stop() {
     avformat_close_input(&stream_context_);
   if (bit_stream_filter_)
     av_bsf_free(&bit_stream_filter_);
+  
+  // 重置 opus_transcoder_，因为它可能持有已释放的 codecpar 指针
+  opus_transcoder_.reset();
+  
+  // 重置音频相关状态
+  is_first_audio_packet_ = true;
+  first_audio_packet_timestamp_ms_ = 0;
 }
 
 void MediaSource::Start() {
