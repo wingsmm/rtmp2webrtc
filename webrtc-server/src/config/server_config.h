@@ -33,6 +33,12 @@ class ServerConfig {
   // 获取日志级别
   const std::string& GetLogLevel() const;
   
+  // 获取日志采样间隔（秒）
+  int GetLogSamplingInterval() const;
+  
+  // 获取 RTMP 连接超时时间（秒）
+  int GetRtmpTimeout() const;
+  
  private:  
   // 私有构造函数，确保单例模式  
   ServerConfig() = default;  
@@ -57,4 +63,10 @@ class ServerConfig {
   
   // 日志级别
   std::string log_level_;
+  
+  // 日志采样间隔（秒）
+  int log_sampling_interval_seconds_;
+  
+  // RTMP 连接超时时间（秒）
+  int rtmp_timeout_seconds_;
 };

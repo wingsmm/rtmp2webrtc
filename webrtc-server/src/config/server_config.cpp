@@ -18,6 +18,12 @@ bool ServerConfig::Load(std::string_view json_file_name) {
     webrtc_max_port_ = toml::find<uint16_t>(data, "webrtcMaxPort");
     enable_gop_cache_ = toml::find<bool>(data, "enableGopCache");
     log_level_ = data.contains("logLevel") ? toml::find<std::string>(data, "logLevel") : "info";
+    // logSamplingInterval 为可选字段，如果不存在则使用默认值 5 秒
+    log_sampling_interval_seconds_ = data.contains("logSamplingInterval") 
+        ? toml::find<int>(data, "logSamplingInterval") : 5;
+    // rtmpTimeout 为可选字段，如果不存在则使用默认值 10 秒
+    rtmp_timeout_seconds_ = data.contains("rtmpTimeout") 
+        ? toml::find<int>(data, "rtmpTimeout") : 10;
   } catch (...) {
     spdlog::error("Parse config file failed.");
     return false;
@@ -52,4 +58,12 @@ bool ServerConfig::GetEnableGopCache() const {
 
 const std::string& ServerConfig::GetLogLevel() const {
   return log_level_;
+}
+
+int ServerConfig::GetLogSamplingInterval() const {
+  return log_sampling_interval_seconds_;
+}
+
+int ServerConfig::GetRtmpTimeout() const {
+  return rtmp_timeout_seconds_;
 }

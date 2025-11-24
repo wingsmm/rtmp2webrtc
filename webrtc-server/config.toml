@@ -8,3 +8,7 @@ webrtcMaxPort = 65535
 enableGopCache = true
 # Log level (case-insensitive): trace, debug, info, warn, error/err, critical, off
 logLevel = "info"
+# Log sampling interval in seconds (default: 5)
+logSamplingInterval = 5
+# RTMP connection timeout in seconds (default: 10)
+rtmpTimeout = 10

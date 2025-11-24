@@ -9,7 +9,8 @@
 
 bool MediaSource::IsIOTimeout() {
   int64_t io_time = TimeMillis() - last_io_time_;
-  return !closed_ ? io_time > kDefaultIOTimeoutMillis : true;
+  int64_t timeout_millis = ServerConfig::GetInstance().GetRtmpTimeout() * 1000;
+  return !closed_ ? io_time > timeout_millis : true;
 }
 
 void MediaSource::UpdateIOTime() {
@@ -215,6 +216,10 @@ void MediaSource::Stop() {
   // 重置音频相关状态
   is_first_audio_packet_ = true;
   first_audio_packet_timestamp_ms_ = 0;
+  
+  // 重置日志时间戳
+  last_video_log_time_ = -1;
+  last_audio_log_time_ = -1;
 }
 
 void MediaSource::Start() {
@@ -232,6 +237,10 @@ void MediaSource::ReadPacket() {
   AVPacket packet;
   int video_packet_count = 0;
   int audio_packet_count = 0;
+  
+  // 初始化日志时间戳
+  last_video_log_time_ = -1;
+  last_audio_log_time_ = -1;
 
   spdlog::info("MediaSource ReadPacket thread started for: {}", url_);
 
@@ -261,9 +270,13 @@ void MediaSource::ReadPacket() {
       auto p = std::make_shared<MediaPacket>(&packet);
       p->PacketType(MediaPacket::Type::kVideo);
       video_packet_count++;
-      if (video_packet_count % 300 == 0) {  // 每300个视频包记录一次
+      // 基于时间间隔而非包数量控制日志频率
+      int64_t current_time = TimeMillis();
+      int sampling_interval_ms = ServerConfig::GetInstance().GetLogSamplingInterval() * 1000;
+      if (last_video_log_time_ < 0 || (current_time - last_video_log_time_) >= sampling_interval_ms) {
         spdlog::debug("MediaSource: read {} video packets, observers={}", 
                       video_packet_count, observers_.size());
+        last_video_log_time_ = current_time;
       }
       std::lock_guard<std::mutex> guard(observers_mutex_);
       for (auto observer : observers_)
@@ -287,9 +300,13 @@ void MediaSource::ReadPacket() {
           auto p = std::make_shared<MediaPacket>(pkt);
           p->PacketType(MediaPacket::Type::kAudio);
           audio_packet_count++;
-          if (audio_packet_count % 1000 == 0) {  // 每1000个音频包记录一次
+          // 基于时间间隔而非包数量控制日志频率
+          int64_t current_time = TimeMillis();
+          int sampling_interval_ms = ServerConfig::GetInstance().GetLogSamplingInterval() * 1000;
+          if (last_audio_log_time_ < 0 || (current_time - last_audio_log_time_) >= sampling_interval_ms) {
             spdlog::debug("MediaSource: transcoded {} audio packets, observers={}", 
                           audio_packet_count, observers_.size());
+            last_audio_log_time_ = current_time;
           }
           std::lock_guard<std::mutex> guard(observers_mutex_);
           for (auto observer : observers_)

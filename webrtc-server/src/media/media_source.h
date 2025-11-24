@@ -48,6 +48,8 @@ class MediaSource {
   int video_index_{-1};
   int audio_index_{-1};
   int64_t last_io_time_{-1};
+  int64_t last_video_log_time_{-1};
+  int64_t last_audio_log_time_{-1};
   std::mutex observers_mutex_;
   std::list<Observer*> observers_;
   std::list<Observer*> new_observers_;
