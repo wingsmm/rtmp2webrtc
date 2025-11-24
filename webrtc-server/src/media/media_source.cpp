@@ -33,6 +33,10 @@ bool MediaSource::Open(std::string_view url) {
   if (url.size() < 7 || url.substr(0, 7) != "rtmp://")
     return false;
 
+  // 重置停止标志，允许重新打开
+  stopped_ = false;
+  closed_ = false;
+
   ScopeGuard guard([this] {
     Stop();
   });
@@ -183,14 +187,27 @@ void MediaSource::DeregisterObserver(Observer* observer) {
 }
 
 void MediaSource::Stop() {
+  // 使用原子标志和互斥锁防止多次调用
+  bool expected = false;
+  if (!stopped_.compare_exchange_strong(expected, true)) {
+    // 已经停止，直接返回
+    return;
+  }
+  
+  std::lock_guard<std::mutex> lock(stop_mutex_);
+  
   closed_ = true;
   if (work_thread_.joinable())
     work_thread_.join();
 
-  if (stream_context_)
+  if (stream_context_) {
     avformat_close_input(&stream_context_);
-  if (bit_stream_filter_)
+    stream_context_ = nullptr;  // 确保指针被清空
+  }
+  if (bit_stream_filter_) {
     av_bsf_free(&bit_stream_filter_);
+    bit_stream_filter_ = nullptr;  // 确保指针被清空
+  }
   
   // 重置 opus_transcoder_，因为它可能持有已释放的 codecpar 指针
   opus_transcoder_.reset();
@@ -244,7 +261,7 @@ void MediaSource::ReadPacket() {
       auto p = std::make_shared<MediaPacket>(&packet);
       p->PacketType(MediaPacket::Type::kVideo);
       video_packet_count++;
-      if (video_packet_count % 30 == 0) {  // 每30个视频包记录一次
+      if (video_packet_count % 300 == 0) {  // 每300个视频包记录一次
         spdlog::debug("MediaSource: read {} video packets, observers={}", 
                       video_packet_count, observers_.size());
       }
@@ -270,7 +287,7 @@ void MediaSource::ReadPacket() {
           auto p = std::make_shared<MediaPacket>(pkt);
           p->PacketType(MediaPacket::Type::kAudio);
           audio_packet_count++;
-          if (audio_packet_count % 100 == 0) {  // 每100个音频包记录一次
+          if (audio_packet_count % 1000 == 0) {  // 每1000个音频包记录一次
             spdlog::debug("MediaSource: transcoded {} audio packets, observers={}", 
                           audio_packet_count, observers_.size());
           }

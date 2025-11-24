@@ -8,6 +8,11 @@
 #include "server_config.h"
 #include "stun_message.h"
 
+// 全局变量：控制日志打印频率
+static const int kLogVideoPacketInterval = 300;   // 视频包打印间隔
+static const int kLogAudioPacketInterval = 1000;  // 音频包打印间隔
+static const int kLogRtpPacketInterval = 1000;    // RTP包打印间隔
+
 WebrtcTransport::WebrtcTransport(const std::string& stream_id)
     : connection_established_(false), stream_id_{stream_id} {}
 
@@ -18,7 +23,7 @@ void WebrtcTransport::OnMediaPacketGenerated(MediaPacket::Pointer packet) {
     if (packet->PacketType() == MediaPacket::Type::kVideo) {
       static int video_count = 0;
       video_count++;
-      if (video_count % 30 == 0) {
+      if (video_count % kLogVideoPacketInterval == 0) {
         spdlog::debug("WebrtcTransport: received {} video packets, connection established", video_count);
       }
       message_loop_.post(
@@ -26,7 +31,7 @@ void WebrtcTransport::OnMediaPacketGenerated(MediaPacket::Pointer packet) {
     } else {
       static int audio_count = 0;
       audio_count++;
-      if (audio_count % 100 == 0) {
+      if (audio_count % kLogAudioPacketInterval == 0) {
         spdlog::debug("WebrtcTransport: received {} audio packets, connection established", audio_count);
       }
       message_loop_.post(
@@ -421,7 +426,7 @@ void WebrtcTransport::OnRtcpPacketSend(uint8_t* data, int size) {
 void WebrtcTransport::OnRtpPacketSend(uint8_t* data, int size) {
   static int rtp_count = 0;
   rtp_count++;
-  if (rtp_count % 100 == 0) {  // 每100个RTP包记录一次
+  if (rtp_count % kLogRtpPacketInterval == 0) {
     spdlog::debug("WebrtcTransport: sent {} RTP packets to {}", 
                   rtp_count, selected_endpoint_.address().to_string());
   }

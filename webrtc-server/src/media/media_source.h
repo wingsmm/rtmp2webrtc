@@ -55,6 +55,8 @@ class MediaSource {
   int64_t first_audio_packet_timestamp_ms_{0};
   std::thread work_thread_;
   std::atomic<bool> closed_{false};
+  std::atomic<bool> stopped_{false};  // 防止Stop()被多次调用
+  std::mutex stop_mutex_;  // 保护Stop()操作的互斥锁
   std::unique_ptr<OpusTranscoder> opus_transcoder_;
   AVBSFContext* bit_stream_filter_{nullptr};
   GopCache gop_cache_;
