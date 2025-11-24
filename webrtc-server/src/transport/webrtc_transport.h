@@ -15,6 +15,7 @@
 #include "media_stream.h"
 #include "srtp_session.h"
 #include "udp_socket.h"
+#include "shared_udp_socket.h"
 
 class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
                         public UdpSocket::Observer,
@@ -36,6 +37,9 @@ class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
   void OnUdpSocketDataReceive(uint8_t* data,
                        size_t len,
                        udp::endpoint* remote_ep) override;
+  void ProcessUdpDataInOwnThread(uint8_t* data,
+                                 size_t len,
+                                 const udp::endpoint& remote_ep);
   void OnUdpSocketError() override;
   void OnStunMessageSend(uint8_t* data,
                          size_t size,
@@ -64,12 +68,14 @@ class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
   std::unique_ptr<IceLite> ice_lite_;
   std::unique_ptr<DtlsTransport> dtls_transport_;
   udp::endpoint selected_endpoint_;
+  bool use_shared_socket_;
 
   char protect_buffer_[65536];
   bool connection_established_;
   bool dtls_ready_{false};
   std::unique_ptr<MediaStream> media_stream_;
   asio::io_context message_loop_;
+  std::unique_ptr<asio::executor_work_guard<asio::io_context::executor_type>> work_guard_;
   std::thread work_thread_;
   int32_t rtp_h264_payload_{-1};
   int32_t rtp_h264_rtx_payload_{-1};

@@ -16,6 +16,8 @@ bool ServerConfig::Load(std::string_view json_file_name) {
     signaling_server_port_  = toml::find<uint16_t>(data, "signalingServerPort");
     webrtc_min_port_ = toml::find<uint16_t>(data, "webrtcMinPort");
     webrtc_max_port_ = toml::find<uint16_t>(data, "webrtcMaxPort");
+    // webrtcPort 为可选字段，如果不存在或为0则使用范围分配模式
+    webrtc_port_ = data.contains("webrtcPort") ? toml::find<uint16_t>(data, "webrtcPort") : 0;
     enable_gop_cache_ = toml::find<bool>(data, "enableGopCache");
     log_level_ = data.contains("logLevel") ? toml::find<std::string>(data, "logLevel") : "info";
     // logSamplingInterval 为可选字段，如果不存在则使用默认值 5 秒
@@ -50,6 +52,10 @@ uint16_t ServerConfig::GetWebRtcMaxPort() const {
 
 uint16_t ServerConfig::GetWebRtcMinPort() const {
   return webrtc_min_port_;
+}
+
+uint16_t ServerConfig::GetWebRtcPort() const {
+  return webrtc_port_;
 }
 
 bool ServerConfig::GetEnableGopCache() const {

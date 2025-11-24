@@ -31,6 +31,7 @@ class UdpSocket {
 
   void SetMinMaxPort(uint16_t min, uint16_t max);
   bool Listen(std::string_view ip);
+  bool Listen(std::string_view ip, uint16_t port);
   void SendData(const uint8_t*, size_t len, udp::endpoint* endpoint);
   unsigned short GetListeningPort();
   void Close();

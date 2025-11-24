@@ -39,6 +39,35 @@ bool UdpSocket::Listen(std::string_view ip) {
   return socket_ != nullptr;
 }
 
+bool UdpSocket::Listen(std::string_view ip, uint16_t port) {
+  try {
+    // 创建 socket（不立即绑定）
+    socket_.reset(new udp::socket(io_context_));
+    
+    // 打开协议
+    socket_->open(udp::v4());
+    
+    // 设置 SO_REUSEADDR（允许快速重启时复用端口）
+    asio::error_code ec;
+    socket_->set_option(asio::socket_base::reuse_address(true), ec);
+    if (ec) {
+      spdlog::warn("Failed to set SO_REUSEADDR: {}", ec.message());
+    }
+    
+    // 绑定端口
+    auto endpoint = udp::endpoint(asio::ip::address::from_string(std::string(ip)), port);
+    socket_->bind(endpoint);
+    
+    spdlog::info("Bind to fixed port {} with SO_REUSEADDR.", port);
+    StartReceive();
+    return true;
+  }
+  catch(const std::exception& e) {
+    spdlog::error("Failed to bind to port {}: {}", port, e.what());
+    return false;
+  }
+}
+
 void UdpSocket::SendData(const uint8_t* buf, size_t len, udp::endpoint* endpoint) {
   UdpMessage data;
   data.buffer = std::shared_ptr<uint8_t[]>(new uint8_t[len]);

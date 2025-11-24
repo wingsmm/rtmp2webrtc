@@ -3,6 +3,11 @@ ip = "127.0.0.1"
 #Fill in the public IP. If there is no public IP, fill in the local IP.
 announcedIp = "127.0.0.1"
 signalingServerPort = 8000
+# WebRTC 端口配置
+# webrtcPort = 0 表示使用范围分配模式（每个客户端独立端口，从 webrtcMinPort 到 webrtcMaxPort）
+# webrtcPort > 0 表示使用固定端口模式（所有客户端共享同一个端口，端口复用）
+# 示例：webrtcPort = 20000  # 所有客户端共用端口 20000
+webrtcPort = 0
 webrtcMinPort = 10000
 webrtcMaxPort = 65535
 enableGopCache = true

@@ -27,6 +27,9 @@ class ServerConfig {
   // 获取WebRTC使用的最小端口号  
   uint16_t GetWebRtcMinPort() const;  
   
+  // 获取WebRTC固定端口（0表示使用范围分配模式）
+  uint16_t GetWebRtcPort() const;
+  
   // 获取是否启用GOP缓存的标志  
   bool GetEnableGopCache() const;  
   
@@ -57,6 +60,9 @@ class ServerConfig {
   
   // WebRTC使用的最小端口号  
   uint16_t webrtc_min_port_;  
+  
+  // WebRTC固定端口（0表示使用范围分配模式，>0表示使用固定端口模式）
+  uint16_t webrtc_port_;
   
   // 是否启用GOP缓存的标志  
   bool enable_gop_cache_;  

@@ -7,6 +7,7 @@
 #include "webrtc_transport_manager.h"
 #include "server_config.h"
 #include "stun_message.h"
+#include "shared_udp_socket.h"
 
 // 全局变量：控制日志打印频率
 static const int kLogVideoPacketInterval = 300;   // 视频包打印间隔
@@ -14,7 +15,7 @@ static const int kLogAudioPacketInterval = 1000;  // 音频包打印间隔
 static const int kLogRtpPacketInterval = 1000;    // RTP包打印间隔
 
 WebrtcTransport::WebrtcTransport(const std::string& stream_id)
-    : connection_established_(false), stream_id_{stream_id} {}
+    : connection_established_(false), stream_id_{stream_id}, use_shared_socket_(false) {}
 
 void WebrtcTransport::OnMediaPacketGenerated(MediaPacket::Pointer packet) {
   std::unique_lock<std::mutex> lock(latch_mutex_);
@@ -49,11 +50,32 @@ void WebrtcTransport::OnMediaSouceEnd() {
 }
 
 bool WebrtcTransport::Start() {
-  udp_socket_.reset(new UdpSocket(message_loop_, this, 5000));
-  udp_socket_->SetMinMaxPort(ServerConfig::GetInstance().GetWebRtcMinPort()
-    , ServerConfig::GetInstance().GetWebRtcMaxPort());
-  if (!udp_socket_->Listen(ServerConfig::GetInstance().GetIp()))
-    return false;
+  uint16_t webrtc_port = ServerConfig::GetInstance().GetWebRtcPort();
+  
+  // 根据配置选择使用共享 socket 或独立 socket
+  if (webrtc_port > 0) {
+    // 固定端口模式：使用共享 socket
+    use_shared_socket_ = true;
+    auto& shared_socket = SharedUdpSocket::GetInstance();
+    if (!shared_socket.GetListeningPort()) {
+      // 如果共享 socket 未初始化，先初始化
+      if (!shared_socket.Initialize(ServerConfig::GetInstance().GetIp(), webrtc_port)) {
+        spdlog::error("Failed to initialize SharedUdpSocket.");
+        return false;
+      }
+    }
+    spdlog::debug("WebrtcTransport: using shared socket on port {}", webrtc_port);
+  } else {
+    // 范围分配模式：使用独立 socket
+    use_shared_socket_ = false;
+    udp_socket_.reset(new UdpSocket(message_loop_, this, 5000));
+    udp_socket_->SetMinMaxPort(ServerConfig::GetInstance().GetWebRtcMinPort()
+      , ServerConfig::GetInstance().GetWebRtcMaxPort());
+    if (!udp_socket_->Listen(ServerConfig::GetInstance().GetIp()))
+      return false;
+    spdlog::debug("WebrtcTransport: using independent socket on port {}", udp_socket_->GetListeningPort());
+  }
+  
   ice_lite_.reset(new IceLite(ice_ufrag_, this));
   send_srtp_session_.reset(new SrtpSession());
   recv_srtp_session_.reset(new SrtpSession());
@@ -62,6 +84,18 @@ bool WebrtcTransport::Start() {
                                         fingerprint_hash_.c_str());
   if (!dtls_transport_->Init())
     return false;
+  
+  // 如果是共享 socket 模式，注册为等待中的客户端
+  // 这样第一个 STUN 消息可以被路由到这里，然后自动注册实际的 endpoint
+  if (use_shared_socket_) {
+    SharedUdpSocket::GetInstance().RegisterPendingClient(this);
+  }
+  
+  // 创建 work_guard 防止 message_loop_.run() 立即退出
+  // 在共享 socket 模式下，message_loop 没有 async 操作，需要 work_guard 保持活跃
+  work_guard_.reset(new asio::executor_work_guard<asio::io_context::executor_type>(
+      message_loop_.get_executor()));
+  
   if (work_thread_.get_id() == std::thread::id())
     work_thread_ = std::thread([this] { message_loop_.run(); });
   return true;
@@ -75,8 +109,23 @@ WebrtcTransport::~WebrtcTransport() {
 }
 
 void WebrtcTransport::Stop() {
+  // 释放 work_guard，允许 message_loop 退出
+  work_guard_.reset();
   message_loop_.stop();
-  udp_socket_->Close();
+  
+  // 如果是共享 socket 模式，注销客户端
+  if (use_shared_socket_) {
+    if (selected_endpoint_.port() > 0) {
+      SharedUdpSocket::GetInstance().UnregisterClient(selected_endpoint_);
+    } else {
+      // 如果还没有注册endpoint，从等待列表中移除
+      SharedUdpSocket::GetInstance().UnregisterPendingClient(this);
+    }
+  } else {
+    if (udp_socket_)
+      udp_socket_->Close();
+  }
+  
   if (dtls_transport_)
     dtls_transport_->Stop();
   if (media_stream_)
@@ -185,7 +234,12 @@ std::string WebrtcTransport::CreateAnswer() {
   candidate["transport"] = "udp";
   candidate["priority"] = 2130706431;
   candidate["ip"] = ServerConfig::GetInstance().GetAnnouncedIp();
-  candidate["port"] = udp_socket_->GetListeningPort();
+  // 根据模式获取端口
+  if (use_shared_socket_) {
+    candidate["port"] = SharedUdpSocket::GetInstance().GetListeningPort();
+  } else {
+    candidate["port"] = udp_socket_->GetListeningPort();
+  }
   candidate["type"] = "host";
 
   std::string answer;
@@ -408,9 +462,11 @@ std::string WebrtcTransport::CreateAnswer() {
 }
 
 void WebrtcTransport::WritePacket(char* buf, int len) {
-  if (udp_socket_)
-    udp_socket_->SendData(reinterpret_cast<uint8_t*>(buf), len,
-                          &selected_endpoint_);
+  if (use_shared_socket_) {
+    SharedUdpSocket::GetInstance().SendData(reinterpret_cast<uint8_t*>(buf), len, selected_endpoint_);
+  } else if (udp_socket_) {
+    udp_socket_->SendData(reinterpret_cast<uint8_t*>(buf), len, &selected_endpoint_);
+  }
 }
 
 void WebrtcTransport::OnRtcpPacketSend(uint8_t* data, int size) {
@@ -418,9 +474,11 @@ void WebrtcTransport::OnRtcpPacketSend(uint8_t* data, int size) {
   int length = 0;
   send_srtp_session_->ProtectRtcp(protect_buffer_, size, 65536, &length);
 
-  if (udp_socket_)
-    udp_socket_->SendData(reinterpret_cast<uint8_t*>(protect_buffer_), length,
-                          &selected_endpoint_);
+  if (use_shared_socket_) {
+    SharedUdpSocket::GetInstance().SendData(reinterpret_cast<uint8_t*>(protect_buffer_), length, selected_endpoint_);
+  } else if (udp_socket_) {
+    udp_socket_->SendData(reinterpret_cast<uint8_t*>(protect_buffer_), length, &selected_endpoint_);
+  }
 }
 
 void WebrtcTransport::OnRtpPacketSend(uint8_t* data, int size) {
@@ -435,9 +493,11 @@ void WebrtcTransport::OnRtpPacketSend(uint8_t* data, int size) {
   int length = 0;
   send_srtp_session_->ProtectRtp(protect_buffer_, size, 65536, &length);
 
-  if (udp_socket_)
-    udp_socket_->SendData(reinterpret_cast<uint8_t*>(protect_buffer_), length,
-                          &selected_endpoint_);
+  if (use_shared_socket_) {
+    SharedUdpSocket::GetInstance().SendData(reinterpret_cast<uint8_t*>(protect_buffer_), length, selected_endpoint_);
+  } else if (udp_socket_) {
+    udp_socket_->SendData(reinterpret_cast<uint8_t*>(protect_buffer_), length, &selected_endpoint_);
+  }
 }
 
 void WebrtcTransport::OnIncomingH264Packet(MediaPacket::Pointer packet) {
@@ -451,8 +511,37 @@ void WebrtcTransport::OnIncomingOpusPacket(MediaPacket::Pointer packet) {
 void WebrtcTransport::OnUdpSocketDataReceive(uint8_t* data,
                                       size_t len,
                                       udp::endpoint* remote_ep) {
+  // SharedUdpSocket 在独立线程调用此方法
+  // 必须将数据复制并 post 到 WebrtcTransport 的 message_loop 线程处理
+  // 避免跨线程访问 ice_lite_、dtls_transport_ 等资源
+  
+  std::vector<uint8_t> data_copy(data, data + len);
+  udp::endpoint ep_copy = *remote_ep;
+  
+  message_loop_.post([this, data_copy = std::move(data_copy), ep_copy]() mutable {
+    ProcessUdpDataInOwnThread(data_copy.data(), data_copy.size(), ep_copy);
+  });
+}
+
+void WebrtcTransport::ProcessUdpDataInOwnThread(uint8_t* data,
+                                                size_t len,
+                                                const udp::endpoint& remote_ep) {
+  spdlog::info("WebrtcTransport: processing {} bytes from {}:{}, use_shared={}, selected_port={}", 
+               len, remote_ep.address().to_string(), remote_ep.port(),
+               use_shared_socket_, selected_endpoint_.port());
+  
+  // 如果是共享 socket 模式，在收到第一个数据包时注册 endpoint
+  if (use_shared_socket_ && selected_endpoint_.port() == 0) {
+    selected_endpoint_ = remote_ep;
+    SharedUdpSocket::GetInstance().RegisterClient(selected_endpoint_, this);
+    spdlog::info("WebrtcTransport: auto-registered endpoint {}:{} from first packet",
+                 selected_endpoint_.address().to_string(), selected_endpoint_.port());
+  }
+  
   if (StunMessage::IsStun(data, len)) {
-    ice_lite_->ProcessStunMessage(data, len, remote_ep);
+    spdlog::info("WebrtcTransport: processing STUN message");
+    udp::endpoint ep_mutable = remote_ep;
+    ice_lite_->ProcessStunMessage(data, len, &ep_mutable);
   } else if (DtlsContext::IsDtls(data, len)) {
     if (dtls_ready_)
       dtls_transport_->ProcessDataFromPeer(data, len);
@@ -465,7 +554,7 @@ void WebrtcTransport::OnUdpSocketDataReceive(uint8_t* data,
     }
     media_stream_->ReceiveRctp(data, length);
   } else {
-    // TODO.
+    spdlog::debug("Received unknown packet type, {} bytes", len);
   }
 }
 
@@ -477,17 +566,43 @@ void WebrtcTransport::OnUdpSocketError() {
 void WebrtcTransport::OnStunMessageSend(uint8_t* data,
                                         size_t size,
                                         udp::endpoint* ep) {
-  if (udp_socket_)
+  if (use_shared_socket_) {
+    SharedUdpSocket::GetInstance().SendData(data, size, *ep);
+  } else if (udp_socket_) {
     udp_socket_->SendData(data, size, ep);
+  }
 }
 
 void WebrtcTransport::OnIceConnectionCompleted() {
-  selected_endpoint_ = *ice_lite_->GetFavoredCandidate();
+  udp::endpoint new_endpoint = *ice_lite_->GetFavoredCandidate();
+  spdlog::info("WebrtcTransport: ICE connection completed, endpoint: {}:{}",
+                new_endpoint.address().to_string(), new_endpoint.port());
 
+  // 如果是共享 socket 模式，检查 endpoint 是否需要更新
+  if (use_shared_socket_) {
+    // 如果 endpoint 改变了（理论上不应该，但为了安全起见）
+    if (selected_endpoint_ != new_endpoint) {
+      spdlog::info("WebrtcTransport: endpoint changed from {}:{} to {}:{}",
+                   selected_endpoint_.address().to_string(), selected_endpoint_.port(),
+                   new_endpoint.address().to_string(), new_endpoint.port());
+      SharedUdpSocket::GetInstance().UnregisterClient(selected_endpoint_);
+      selected_endpoint_ = new_endpoint;
+      SharedUdpSocket::GetInstance().RegisterClient(selected_endpoint_, this);
+    } else {
+      // endpoint 已经注册，不需要更新
+      spdlog::debug("WebrtcTransport: endpoint {}:{} already registered",
+                    selected_endpoint_.address().to_string(), selected_endpoint_.port());
+    }
+  } else {
+    selected_endpoint_ = new_endpoint;
+  }
+
+  spdlog::info("WebrtcTransport: starting DTLS transport with setup: {}", remote_setup_);
   if (!dtls_transport_->Start(remote_setup_)) {
     spdlog::error("DtlsTransport start failed!");
   } else {
     dtls_ready_ = true;
+    spdlog::info("WebrtcTransport: DTLS transport started successfully");
   }
 }
 

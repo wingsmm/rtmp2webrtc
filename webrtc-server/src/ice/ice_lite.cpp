@@ -14,10 +14,11 @@ void IceLite::ProcessStunMessage(uint8_t* data,
                                  udp::endpoint* remote_ep) {
   StunMessage msg(local_ufrag_, local_password_, remote_ufrag_);
   if (!msg.Parse(data, len)) {
-    spdlog::error("Stun message parsing error from [ip: {}, port {}]",
+    // 解析失败可能是由于不匹配（STUN消息不是给这个IceLite的）
+    // 在端口复用模式下，这是正常的，应该静默忽略
+    spdlog::debug("Stun message parsing failed (likely not for this IceLite) from [ip: {}, port {}]",
                  remote_ep->address().to_string(), remote_ep->port());
-    if (observer_)
-      observer_->OnIceConnectionError();
+    // 不触发OnIceConnectionError，因为可能只是消息不匹配
     return;
   }
 
