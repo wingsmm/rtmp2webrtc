@@ -1,5 +1,7 @@
 #include "signaling_session.h"
 
+#include "api_response.h"
+#include "error_code.h"
 #include "media_source_manager.h"
 #include "nlohmann/json.hpp"
 #include "spdlog/spdlog.h"
@@ -109,62 +111,97 @@ void SignalingSession::HandleRequest() {
     if (request_.GetMethod() == simple_http::Method::POST) {
       try {
         nlohmann::json json = nlohmann::json::parse(request_.GetBody());
-        auto media_source = MediaSourceManager::GetInstance().Query(json["streamId"]);
         
-        if (media_source) {
-          auto webrtc_transport = std::make_shared<WebrtcTransport>(json["streamId"]);
-          if (webrtc_transport->SetOffer(json["offer"]) && webrtc_transport->Start()) {
-            media_source->RegisterObserver(webrtc_transport.get());
-            auto sdp = webrtc_transport->CreateAnswer();
-            WebrtcTransportManager::GetInstance().Add(webrtc_transport);
-            response_json["error"] = false;
-            response_json["answer"] = sdp;
-            spdlog::info("WebRTC play request successful, answer SDP generated");
-          } else {
-            spdlog::error("WebrtcTransport SetOffer or Start failed");
-            response_json["error"] = true;
-          }
+        if (!json.contains("streamId") || !json.contains("offer")) {
+          response_json = webrtc_server::CreateErrorResponse(
+              webrtc_server::ErrorCode::INVALID_PARAMETER, "Missing streamId or offer");
         } else {
-          spdlog::error("Media source not found for streamId: {}", json["streamId"].get<std::string>());
-          response_json["error"] = true;
+          auto media_source = MediaSourceManager::GetInstance().Query(json["streamId"]);
+          
+          if (media_source) {
+            auto webrtc_transport = std::make_shared<WebrtcTransport>(json["streamId"]);
+            if (webrtc_transport->SetOffer(json["offer"]) && webrtc_transport->Start()) {
+              media_source->RegisterObserver(webrtc_transport.get());
+              auto sdp = webrtc_transport->CreateAnswer();
+              if (!sdp.empty()) {
+                WebrtcTransportManager::GetInstance().Add(webrtc_transport);
+                response_json = webrtc_server::CreateSuccessResponse({{"answer", sdp}});
+                spdlog::info("WebRTC play request successful, answer SDP generated");
+              } else {
+                response_json = webrtc_server::CreateErrorResponse(
+                    webrtc_server::ErrorCode::WEBRTC_ANSWER_FAILED);
+              }
+            } else {
+              spdlog::error("WebrtcTransport SetOffer or Start failed");
+              response_json = webrtc_server::CreateErrorResponse(
+                  webrtc_server::ErrorCode::WEBRTC_START_FAILED);
+            }
+          } else {
+            spdlog::error("Media source not found for streamId: {}", json["streamId"].get<std::string>());
+            response_json = webrtc_server::CreateErrorResponse(
+                webrtc_server::ErrorCode::STREAM_NOT_FOUND);
+          }
         }
-      } catch (const std::exception& e) {
+      } catch (const nlohmann::json::exception& e) {
         spdlog::error("Failed to parse JSON: {}", e.what());
-        response_json["error"] = true;
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::JSON_PARSE_ERROR, e.what());
+      } catch (const std::exception& e) {
+        spdlog::error("Unexpected error: {}", e.what());
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::INTERNAL_ERROR, e.what());
       }
+    } else {
+      response_json = webrtc_server::CreateErrorResponse(
+          webrtc_server::ErrorCode::METHOD_NOT_ALLOWED);
     }
   } else if (request_.TargetStartsWith("/streams")) {
     if (request_.GetMethod() == simple_http::Method::GET) {
-      response_json = MediaSourceManager::GetInstance().List();
+      response_json = webrtc_server::CreateSuccessResponse(
+          MediaSourceManager::GetInstance().List());
     } else if (request_.GetMethod() == simple_http::Method::POST) {
       try {
         nlohmann::json req_json = nlohmann::json::parse(request_.GetBody());
-        std::string url = req_json["url"];
         
-        auto result = MediaSourceManager::GetInstance().Add(url);
-        if (result) {
-          response_json["error"] = false;
-          response_json["id"] = *result;
+        if (!req_json.contains("url")) {
+          response_json = webrtc_server::CreateErrorResponse(
+              webrtc_server::ErrorCode::INVALID_PARAMETER, "Missing url parameter");
         } else {
-          response_json["error"] = true;
+          std::string url = req_json["url"];
+          auto result = MediaSourceManager::GetInstance().Add(url);
+          if (result) {
+            response_json = webrtc_server::CreateSuccessResponse({{"id", *result}});
+          } else {
+            response_json = webrtc_server::CreateErrorResponse(
+                webrtc_server::ErrorCode::STREAM_ADD_FAILED);
+          }
         }
-      } catch (const std::exception& e) {
+      } catch (const nlohmann::json::exception& e) {
         spdlog::error("Failed to parse JSON: {}", e.what());
-        response_json["error"] = true;
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::JSON_PARSE_ERROR, e.what());
+      } catch (const std::exception& e) {
+        spdlog::error("Unexpected error: {}", e.what());
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::INTERNAL_ERROR, e.what());
       }
     } else if (request_.GetMethod() == simple_http::Method::DELETE) {
       auto pos = target.find("/streams/");
       if (pos == std::string::npos) {
-        response_json["error"] = true;
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::INVALID_PARAMETER, "Missing stream ID in path");
       } else {
         auto id = target.substr(pos + strlen("/streams/"));
         MediaSourceManager::GetInstance().Remove(id);
+        response_json = webrtc_server::CreateSuccessResponse();
       }
     } else {
-      response_json["error"] = true;
+      response_json = webrtc_server::CreateErrorResponse(
+          webrtc_server::ErrorCode::METHOD_NOT_ALLOWED);
     }
   } else {
-    response_json["error"] = true;
+    response_json = webrtc_server::CreateErrorResponse(
+        webrtc_server::ErrorCode::NOT_FOUND);
   }
 
   // Build response

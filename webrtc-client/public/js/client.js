@@ -57,13 +57,23 @@ class WebrtcStreamClient extends EventDispatcher {
     console.log("Frontend: WebRTC offer created, sending to server");
 
     var addr = "http://" + this.signallingServerIp + ":" + this.signallingServerPort + "/play";
-    let res = await this._makeAjaxCall('POST', { streamId: streamId, offer: offer.sdp }, addr);
+    let res;
+    try {
+      res = await this._makeAjaxCall('POST', { streamId: streamId, offer: offer.sdp }, addr);
+    } catch (error) {
+      const errorMsg = { message: 'Network error', detail: 'Failed to connect to server' };
+      super.dispatchEvent({ type: "onerror", data: errorMsg });
+      throw error;
+    }
 
     if (!res.error) {
       console.log("Frontend: WebRTC connection established successfully");
-      this._gotAnswer(res.answer);
+      var answer = res.data ? res.data.answer : res.answer;
+      this._gotAnswer(answer);
     } else {
-      console.error("Frontend: WebRTC connection failed, error:", res.error);
+      console.error("Frontend: WebRTC connection failed", res);
+      super.dispatchEvent({ type: "onerror", data: res });
+      throw new Error(res.message || 'WebRTC connection failed');
     }
   }
 
@@ -124,11 +134,20 @@ class WebrtcStreamClient extends EventDispatcher {
             try {
               resp = JSON.parse(xhr.responseText);
             } catch (e) {
-              resp = xhr.responseText;
+              resp = { error: true, message: 'Invalid JSON response', detail: e.message };
             }
             resolve(resp);
           } else {
-            reject(xhr.status);
+            let errorResp = { error: true, message: 'HTTP error', code: xhr.status };
+            try {
+              const parsed = JSON.parse(xhr.responseText);
+              if (parsed.message) errorResp.message = parsed.message;
+              if (parsed.detail) errorResp.detail = parsed.detail;
+              if (parsed.code !== undefined) errorResp.code = parsed.code;
+            } catch (e) {
+              errorResp.detail = 'Status: ' + xhr.status + ' ' + xhr.statusText;
+            }
+            resolve(errorResp);
           }
         }
       }

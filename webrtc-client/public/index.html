@@ -19,6 +19,16 @@
       border: 1px solid #000;
       width: 800px;
     }
+
+    #errorMessage {
+      border: 1px solid #f00;
+      background-color: #ffe6e6;
+      color: #d00;
+      padding: 10px;
+      margin: 10px 0;
+      width: 800px;
+      display: none;
+    }
   </style>
 </head>
 
@@ -34,6 +44,7 @@
     <input id="streamAddress" type="text" name="rtmp stream address" value="rtmp://127.0.0.1:1935/live/test" placeholder="RTMP stream URL">Address
     of RTMP stream.</input>
   </div>
+  <div id="errorMessage"></div>
   <div id="controls">
     Controls
     <br />
@@ -50,6 +61,30 @@
   var inputIp = document.getElementById('inputIp');
   var inputPort = document.getElementById('inputPort');
   var streamAddress = document.getElementById('streamAddress');
+  var errorMessage = document.getElementById('errorMessage');
+
+  function showError(response) {
+    var errorText = 'Error';
+    if (response.message) {
+      errorText = response.message;
+      if (response.detail) {
+        errorText += ': ' + response.detail;
+      }
+      if (response.code !== undefined) {
+        errorText = '[' + response.code + '] ' + errorText;
+      }
+    } else if (response.error) {
+      errorText = 'Unknown error occurred';
+    }
+    errorMessage.textContent = errorText;
+    errorMessage.style.display = 'block';
+    console.error('Frontend error:', response);
+  }
+
+  function hideError() {
+    errorMessage.style.display = 'none';
+    errorMessage.textContent = '';
+  }
 
   startPlay.addEventListener('click', start);
   stopPlay.addEventListener('click', stop);
@@ -59,9 +94,12 @@
 
   var client;
   async function start() {
-    if (streamAddress.value == '')
+    if (streamAddress.value == '') {
+      showError({ message: 'Please enter a stream URL' });
       return;
+    }
 
+    hideError();
     console.log('Frontend: Start button clicked, stream URL:', streamAddress.value);
     
     var addStreamAddr = "http://" + inputIp.value + ":" + inputPort.value + "/streams";
@@ -69,12 +107,21 @@
     req.open("POST", addStreamAddr, false);
     var req_body = { url: streamAddress.value };
     req.send(JSON.stringify(req_body));
-    var response = JSON.parse(req.responseText);
-    if (response.error) {
-      console.error('Frontend: Failed to add stream, error:', response.error);
+    
+    var response;
+    try {
+      response = JSON.parse(req.responseText);
+    } catch (e) {
+      showError({ message: 'Failed to parse server response', detail: e.message });
       return;
     }
-    var streamId = response.id;
+    
+    if (response.error) {
+      showError(response);
+      return;
+    }
+    
+    var streamId = response.data ? response.data.id : response.id;
     console.log('Frontend: Stream added successfully, streamId:', streamId);
 
     startPlay.disabled = true;
@@ -83,6 +130,7 @@
 
     client = new WebrtcStreamClient(inputIp.value, inputPort.value);
     client.addEventListener("onaddstream", (e) => {
+      hideError();
       console.log("Frontend: onaddstream event received, setting video srcObject");
       const stream = e.data;
       if (stream && typeof stream.getTracks === 'function') {
@@ -111,11 +159,20 @@
         console.error("Frontend: video error:", e);
       };
     });
-    await client.connect(streamId);
+    client.addEventListener("onerror", (e) => {
+      showError(e.data || { message: 'WebRTC connection error' });
+    });
+    
+    try {
+      await client.connect(streamId);
+    } catch (error) {
+      showError({ message: 'Failed to connect WebRTC', detail: error.message || error });
+    }
   }
 
   function stop() {
     console.log('Frontend: Stop button clicked');
+    hideError();
     startPlay.disabled = false;
     stopPlay.disabled = true;
     if (client) {
