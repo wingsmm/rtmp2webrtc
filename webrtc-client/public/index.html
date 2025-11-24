@@ -27,11 +27,11 @@
   <div id="input">
     Setting
     <br />
-    <input id="inputIp" type="text" name="ip">IP address of server.</input>
+    <input id="inputIp" type="text" name="ip" value="127.0.0.1" placeholder="Server IP address">IP address of server.</input>
     <br />
-    <input id="inputPort" type="text" name="port" value=8000>Listening port of server.</input>
+    <input id="inputPort" type="text" name="port" value="8000" placeholder="Server port">Listening port of server.</input>
     <br />
-    <input id="streamAddress" type="text" name="rtmp stream address">Address
+    <input id="streamAddress" type="text" name="rtmp stream address" value="rtmp://127.0.0.1:1935/live/test" placeholder="RTMP stream URL">Address
     of RTMP stream.</input>
   </div>
   <div id="controls">
@@ -60,7 +60,7 @@
   var client;
   async function start() {
     if (streamAddress.value == '')
-      retun;
+      return;
 
     var addStreamAddr = "http://" + inputIp.value + ":" + inputPort.value + "/streams";
     var req = new XMLHttpRequest();
@@ -112,7 +112,11 @@
   function stop() {
     startPlay.disabled = false;
     stopPlay.disabled = true;
-    client.close();
+    if (client) {
+      client.close();
+      client = null;
+    }
+    player.srcObject = null;
     player.load();
   }
 </script>
