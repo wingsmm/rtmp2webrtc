@@ -88,6 +88,8 @@ bool MediaSource::Open(boost::string_view url) {
 
   url_ = url.data();
   guard.Dismiss();
+  spdlog::info("MediaSource opened successfully: {}, video_index={}, audio_index={}", 
+               url.data(), video_index_, audio_index_);
   return true;
 }
 
@@ -147,6 +149,7 @@ void MediaSource::Stop() {
 }
 
 void MediaSource::Start() {
+  spdlog::info("MediaSource started reading packets from: {}", url_);
   work_thread_ = std::thread(&MediaSource::ReadPacket, this);
 }
 
@@ -158,12 +161,17 @@ void MediaSource::StreamEnd() {
 
 void MediaSource::ReadPacket() {
   AVPacket packet;
+  int video_packet_count = 0;
+  int audio_packet_count = 0;
+
+  spdlog::info("MediaSource ReadPacket thread started for: {}", url_);
 
   while (!closed_) {
     if (ServerConfig::GetInstance().GetEnableGopCache())
       CheckNewObserver();
     UpdateIOTime();
     if (av_read_frame(stream_context_, &packet) < 0) {
+      spdlog::warn("MediaSource ReadPacket: av_read_frame failed, stream may have ended");
       StreamEnd();
       return;
     }
@@ -183,6 +191,11 @@ void MediaSource::ReadPacket() {
 
       auto p = std::make_shared<MediaPacket>(&packet);
       p->PacketType(MediaPacket::Type::kVideo);
+      video_packet_count++;
+      if (video_packet_count % 30 == 0) {  // 每30个视频包记录一次
+        spdlog::debug("MediaSource: read {} video packets, observers={}", 
+                      video_packet_count, observers_.size());
+      }
       std::lock_guard<std::mutex> guard(observers_mutex_);
       for (auto observer : observers_)
         observer->OnMediaPacketGenerated(p);
@@ -204,6 +217,11 @@ void MediaSource::ReadPacket() {
           }
           auto p = std::make_shared<MediaPacket>(pkt);
           p->PacketType(MediaPacket::Type::kAudio);
+          audio_packet_count++;
+          if (audio_packet_count % 100 == 0) {  // 每100个音频包记录一次
+            spdlog::debug("MediaSource: transcoded {} audio packets, observers={}", 
+                          audio_packet_count, observers_.size());
+          }
           std::lock_guard<std::mutex> guard(observers_mutex_);
           for (auto observer : observers_)
             observer->OnMediaPacketGenerated(p);

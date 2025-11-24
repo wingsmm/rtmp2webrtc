@@ -11,9 +11,9 @@ endif()
 set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=address -fno-omit-frame-pointer" CACHE STRING "Set C++ Compiler Flags" FORCE)
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}
-  ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/include)
+  ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/include)
 
-link_directories(${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/lib)
+link_directories(${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/lib)
 
 file(GLOB SRC_LIST ./*.cpp)
 

@@ -37,17 +37,22 @@ void SignalingSession::HandleRequest() {
       auto media_source = MediaSourceManager::GetInstance().Query(json["streamId"]);
 
       if (media_source) {
+        spdlog::info("Found media source for streamId: {}", json["streamId"].get<std::string>());
         auto webrtc_transport =  std::make_shared<WebrtcTransport>(json["streamId"]);
         if (webrtc_transport->SetOffer(json["offer"]) && webrtc_transport->Start()) {
           media_source->RegisterObserver(webrtc_transport.get());
+          spdlog::info("WebrtcTransport registered as observer for media source");
           auto sdp = webrtc_transport->CreateAnswer();
           WebrtcTransportManager::GetInstance().Add(webrtc_transport);
           response_json["error"] = false;
           response_json["answer"] = sdp;
+          spdlog::info("WebRTC play request successful, answer SDP generated");
         } else {
+          spdlog::error("WebrtcTransport SetOffer or Start failed");
           response_json["error"] = true;
         }
       } else {
+        spdlog::error("Media source not found for streamId: {}", json["streamId"].get<std::string>());
         response_json["error"] = true;
       }
     }

@@ -14,16 +14,27 @@ WebrtcTransport::WebrtcTransport(const std::string& stream_id)
 void WebrtcTransport::OnMediaPacketGenerated(MediaPacket::Pointer packet) {
   latch_.wait();
   if (connection_established_) {
-    if (packet->PacketType() == MediaPacket::Type::kVideo)
+    if (packet->PacketType() == MediaPacket::Type::kVideo) {
+      static int video_count = 0;
+      video_count++;
+      if (video_count % 30 == 0) {
+        spdlog::debug("WebrtcTransport: received {} video packets, connection established", video_count);
+      }
       message_loop_.post(
           std::bind(&WebrtcTransport::OnIncomingH264Packet, this, packet));
-    else
+    } else {
+      static int audio_count = 0;
+      audio_count++;
+      if (audio_count % 100 == 0) {
+        spdlog::debug("WebrtcTransport: received {} audio packets, connection established", audio_count);
+      }
       message_loop_.post(
           std::bind(&WebrtcTransport::OnIncomingOpusPacket, this, packet));
+    }
   } else {
-    spdlog::error(
+    spdlog::warn(
         "The connection was not established when the media package was "
-        "written.");
+        "written. Waiting for DTLS handshake...");
   }
 }
 
@@ -408,6 +419,13 @@ void WebrtcTransport::OnRtcpPacketSend(uint8_t* data, int size) {
 }
 
 void WebrtcTransport::OnRtpPacketSend(uint8_t* data, int size) {
+  static int rtp_count = 0;
+  rtp_count++;
+  if (rtp_count % 100 == 0) {  // 每100个RTP包记录一次
+    spdlog::debug("WebrtcTransport: sent {} RTP packets to {}", 
+                  rtp_count, selected_endpoint_.address().to_string());
+  }
+  
   memcpy(protect_buffer_, data, size);
   int length = 0;
   send_srtp_session_->ProtectRtp(protect_buffer_, size, 65536, &length);
@@ -491,6 +509,7 @@ void WebrtcTransport::OnDtlsTransportSetup(SrtpSession::CipherSuite suite,
     spdlog::error("Srtp revc session init failed.");
   connection_established_ = true;
   latch_.try_count_down();
+  spdlog::info("WebrtcTransport: connection established, ready to send media packets");
 }
 
 void WebrtcTransport::OnDtlsTransportError() {

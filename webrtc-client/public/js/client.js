@@ -70,15 +70,40 @@ class WebrtcStreamClient extends EventDispatcher {
     }
   }
 
-  _onaddstream(stream) {
+  _onaddstream(event) {
+    // onaddstream 事件传递的是 MediaStreamEvent，需要从 event.stream 获取 MediaStream
+    const stream = event.stream || event;
+    console.log("WebRTC: onaddstream event triggered, stream:", stream);
+    if (stream && typeof stream.getTracks === 'function') {
+      console.log("WebRTC: stream tracks:", stream.getTracks());
+      stream.getTracks().forEach((track, index) => {
+        console.log(`WebRTC: track[${index}]: kind=${track.kind}, id=${track.id}, enabled=${track.enabled}, readyState=${track.readyState}`);
+      });
+    } else {
+      console.warn("WebRTC: stream is not a valid MediaStream object:", stream);
+    }
     super.dispatchEvent({ type: "onaddstream", data: stream });
   }
 
   async _gotAnswer(answer) {
+    console.log("WebRTC: received answer SDP");
     var desc = new RTCSessionDescription();
     desc.sdp = answer;
     desc.type = 'answer';
     await this.pc.setRemoteDescription(desc);
+    console.log("WebRTC: setRemoteDescription completed");
+    console.log("WebRTC: connectionState:", this.pc.connectionState);
+    console.log("WebRTC: iceConnectionState:", this.pc.iceConnectionState);
+    
+    // 监听连接状态变化
+    this.pc.onconnectionstatechange = () => {
+      console.log("WebRTC: connectionState changed to:", this.pc.connectionState);
+    };
+    
+    // 监听 ICE 连接状态变化
+    this.pc.oniceconnectionstatechange = () => {
+      console.log("WebRTC: iceConnectionState changed to:", this.pc.iceConnectionState);
+    };
   }
 
   _makeAjaxCall(methodType, body, url) {

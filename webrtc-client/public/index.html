@@ -78,7 +78,33 @@
 
     client = new WebrtcStreamClient(inputIp.value, inputPort.value);
     client.addEventListener("onaddstream", (e) => {
-      player.srcObject = e.data.stream;
+      console.log("Frontend: onaddstream event received, setting video srcObject");
+      const stream = e.data;
+      if (stream && typeof stream.getTracks === 'function') {
+        console.log("Frontend: stream tracks:", stream.getTracks());
+        stream.getTracks().forEach((track, index) => {
+          console.log(`Frontend: track[${index}]: kind=${track.kind}, id=${track.id}, enabled=${track.enabled}, readyState=${track.readyState}`);
+        });
+        player.srcObject = stream;
+      } else {
+        console.error("Frontend: invalid stream object:", stream);
+        return;
+      }
+      console.log("Frontend: video srcObject set, readyState:", player.readyState);
+      
+      // 监听视频元素状态
+      player.onloadedmetadata = () => {
+        console.log("Frontend: video metadata loaded");
+      };
+      player.oncanplay = () => {
+        console.log("Frontend: video can play");
+      };
+      player.onplay = () => {
+        console.log("Frontend: video started playing");
+      };
+      player.onerror = (e) => {
+        console.error("Frontend: video error:", e);
+      };
     });
     await client.connect(streamId);
   }
