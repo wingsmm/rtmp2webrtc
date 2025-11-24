@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.0)
 project (rtc_server)
 
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   message("Setting build type to 'Debug' as none was specified.")
   set(CMAKE_BUILD_TYPE Debug CACHE STRING "Choose the type of build." FORCE)
@@ -8,7 +11,8 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS "Debug" "Release"
     "MinSizeRel" "RelWithDebInfo")
 endif()
-set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=address -fno-omit-frame-pointer" CACHE STRING "Set C++ Compiler Flags" FORCE)
+set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=address -fno-omit-frame-pointer -no-pie" CACHE STRING "Set C++ Compiler Flags" FORCE)
+set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -no-pie" CACHE STRING "Set Executable Linker Flags" FORCE)
 
 # ============================================================================
 # Include Directories
@@ -84,7 +88,6 @@ set(OTHER_THIRDPARTY_LIBS
 # 系统库（通过系统包管理器安装，或使用本地编译版本）
 # - ssl: OpenSSL 库（版本: 1.1.1j，本地编译）
 # - crypto: OpenSSL 加密库（版本: 1.1.1j，本地编译）
-# - boost_thread: Boost 线程库（版本: 1.76.0，本地编译）
 # - opus: Opus 音频编解码库（版本: 1.3.1，本地编译）
 # - bz2: bzip2 压缩库（系统库）
 # - lzma: LZMA 压缩库（系统库）
@@ -94,7 +97,6 @@ set(OTHER_THIRDPARTY_LIBS
 set(SYSTEM_LIBS
   ssl
   crypto
-  boost_thread
   opus
   bz2
   lzma

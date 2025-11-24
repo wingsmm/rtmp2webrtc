@@ -28,9 +28,9 @@ int MediaSource::InterruptCB(void* opaque) {
   }
 }
 
-bool MediaSource::Open(boost::string_view url) {
+bool MediaSource::Open(std::string_view url) {
   int ret = -1;
-  if (!url.starts_with("rtmp://"))
+  if (url.size() < 7 || url.substr(0, 7) != "rtmp://")
     return false;
 
   ScopeGuard guard([this] {
@@ -43,10 +43,11 @@ bool MediaSource::Open(boost::string_view url) {
   stream_context_->interrupt_callback.callback = &MediaSource::InterruptCB;
   stream_context_->interrupt_callback.opaque = this;
   UpdateIOTime();
-  ret = avformat_open_input(&stream_context_, url.data(), nullptr, nullptr);
+  std::string url_str(url);
+  ret = avformat_open_input(&stream_context_, url_str.c_str(), nullptr, nullptr);
 
   if (ret < 0) {
-    spdlog::error("Open address {} fail.", url.data());
+    spdlog::error("Open address {} fail.", url_str);
     return false;
   }
 
@@ -86,10 +87,10 @@ bool MediaSource::Open(boost::string_view url) {
   if (av_bsf_init(bit_stream_filter_) < 0)
     return false;
 
-  url_ = url.data();
+  url_ = std::string(url);
   guard.Dismiss();
   spdlog::info("MediaSource opened successfully: {}, video_index={}, audio_index={}", 
-               url.data(), video_index_, audio_index_);
+               url_, video_index_, audio_index_);
   return true;
 }
 

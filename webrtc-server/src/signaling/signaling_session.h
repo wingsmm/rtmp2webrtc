@@ -1,15 +1,11 @@
 #pragma once
 
-#include <boost/asio.hpp>
-#include <boost/beast/core.hpp>
-#include <boost/beast/http.hpp>
-#include <boost/beast/version.hpp>
+#include <asio.hpp>
+#include "simple_http.h"
 #include <cstdint>
 #include <memory>
 
-namespace beast = boost::beast;
-namespace http = beast::http;
-using tcp = boost::asio::ip::tcp;
+using tcp = asio::ip::tcp;
 
 class SignalingSession : public std::enable_shared_from_this<SignalingSession> {
  public:
@@ -20,14 +16,14 @@ class SignalingSession : public std::enable_shared_from_this<SignalingSession> {
   void Run();
 
  private:
-  beast::tcp_stream stream_;
-  beast::flat_buffer buffer_;
-  http::request<http::string_body> request_;
-  http::response<http::string_body> response_;
+  tcp::socket socket_;
+  asio::streambuf buffer_;
+  simple_http::Request request_;
+  simple_http::Response response_;
 
   void HandleRequest();
   void DoRead();
-  void OnRead(beast::error_code ec, std::size_t bytes_transferred);
-  void OnWrite(bool close,  beast::error_code ec, std::size_t bytes_transferred);
+  void OnRead(asio::error_code ec, std::size_t bytes_transferred);
+  void OnWrite(asio::error_code ec);
   void DoClose();
 };

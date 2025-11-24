@@ -3,7 +3,7 @@
 #include <memory>
 #include <thread>
 #include <unordered_set>
-#include <boost/asio.hpp>
+#include <asio.hpp>
 
 #include "webrtc_transport.h"
 
@@ -35,11 +35,11 @@ class WebrtcTransportManager {
   // 存储WebrtcTransport实例的集合  
   std::unordered_set<std::shared_ptr<WebrtcTransport>> webrtc_transports_;  
   
-  // Boost.Asio的IO上下文，用于事件循环  
-  boost::asio::io_context message_loop_;  
+  // Asio的IO上下文，用于事件循环  
+  asio::io_context message_loop_;  
   
-  // 使用Boost.Asio的工作保护类型，确保IO上下文在工作线程中运行  
-  using work_guard_type = boost::asio::executor_work_guard<boost::asio::io_context::executor_type>;  
+  // 使用Asio的工作保护类型，确保IO上下文在工作线程中运行  
+  using work_guard_type = asio::executor_work_guard<asio::io_context::executor_type>;  
   work_guard_type work_guard_;  
   
   // 工作线程，用于运行IO上下文  

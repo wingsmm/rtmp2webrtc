@@ -1,7 +1,8 @@
 #pragma once
 
-#include <boost/asio.hpp>
-#include <boost/thread/latch.hpp>
+#include <asio.hpp>
+#include <condition_variable>
+#include <mutex>
 #include <memory>
 #include <string>
 #include <thread>
@@ -68,7 +69,7 @@ class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
   bool connection_established_;
   bool dtls_ready_{false};
   std::unique_ptr<MediaStream> media_stream_;
-  boost::asio::io_context message_loop_;
+  asio::io_context message_loop_;
   std::thread work_thread_;
   int32_t rtp_h264_payload_{-1};
   int32_t rtp_h264_rtx_payload_{-1};
@@ -79,5 +80,7 @@ class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
   std::string fingerprint_hash_;
   std::string remote_setup_;
   std::string stream_id_;
-  boost::latch latch_{1};
+  std::mutex latch_mutex_;
+  std::condition_variable latch_cv_;
+  int latch_count_{1};
 };

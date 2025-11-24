@@ -8,14 +8,14 @@
 #include "hmac_sha1.h"
 #include "spdlog/spdlog.h"
 
-StunMessage::StunMessage(boost::string_view local_ufrag,
-                         boost::string_view local_password,
-                         boost::string_view remote_ufrag)
+StunMessage::StunMessage(std::string_view local_ufrag,
+                         std::string_view local_password,
+                         std::string_view remote_ufrag)
     : mapped_endpoint_{nullptr},
       has_use_candidate_{false},
-      local_ufrag_{local_ufrag},
-      local_password_{local_password},
-      remote_ufrag_{remote_ufrag} {}
+      local_ufrag_(local_ufrag),
+      local_password_(local_password),
+      remote_ufrag_(remote_ufrag) {}
 
 bool StunMessage::Parse(uint8_t* data, size_t size) {
   ByteReader reader(data, size);
@@ -46,8 +46,11 @@ bool StunMessage::Parse(uint8_t* data, size_t size) {
       return false;
     switch (attr_type) {
       case Attribute::kAttrUsername: {
-        boost::string_view user_name((char*)reader.CurrentData(), attr_length);
-        if (!user_name.starts_with(local_ufrag_) || !user_name.ends_with(remote_ufrag_))
+        std::string_view user_name((char*)reader.CurrentData(), attr_length);
+        if (user_name.size() < local_ufrag_.size() || 
+            user_name.substr(0, local_ufrag_.size()) != local_ufrag_ ||
+            user_name.size() < remote_ufrag_.size() ||
+            user_name.substr(user_name.size() - remote_ufrag_.size()) != remote_ufrag_)
           return false;
         break;
       }
@@ -145,7 +148,7 @@ bool StunMessage::CreateResponse() {
 
   if (mapped_endpoint_) {
     if (mapped_endpoint_->protocol() == udp::v4()) {
-      boost::asio::ip::address_v4 address = mapped_endpoint_->address().to_v4();
+      asio::ip::address_v4 address = mapped_endpoint_->address().to_v4();
       if (!writer.WriteUInt16(Attribute::kAttrXorMappedAddress))
         return false;
       if (!writer.WriteUInt16(8))

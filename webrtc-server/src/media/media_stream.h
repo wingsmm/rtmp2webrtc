@@ -1,7 +1,7 @@
 #pragma once
 
 #include <array>
-#include <boost/asio.hpp>
+#include <asio.hpp>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -110,7 +110,7 @@ class MediaStream : public StreamTrack::Observer,
     virtual void OnRtpPacketSend(uint8_t* data, int size) = 0;
   };
 
-  MediaStream(boost::asio::io_context& io_context, Observer* observer);
+  MediaStream(asio::io_context& io_context, Observer* observer);
 
   void AddStreamTrack(const StreamTrack::RtpParams& params);
 
@@ -131,7 +131,7 @@ class MediaStream : public StreamTrack::Observer,
 
   void OnTimerTimeout() override;
 
-  boost::asio::io_context& io_context_;
+  asio::io_context& io_context_;
   std::unordered_map<uint32_t, std::unique_ptr<StreamTrack>> stream_tracks_;
   std::unique_ptr<Timer> rtcp_timer_;
   std::unique_ptr<H264RtpPacketizer> h264_packetizer_;

@@ -7,7 +7,7 @@
 #include <string>
 #include <thread>
 #include <cstdint>
-#include <boost/utility/string_view.hpp>
+#include <string_view>
 
 #include "media_packet.h"
 #include "opus_transcoder.h"
@@ -27,7 +27,7 @@ class MediaSource {
     virtual void OnMediaSouceEnd() = 0;
   };
 
-  bool Open(boost::string_view url);
+  bool Open(std::string_view url);
   void Start();
   void Stop();
 

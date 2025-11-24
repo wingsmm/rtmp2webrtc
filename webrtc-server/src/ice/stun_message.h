@@ -5,10 +5,10 @@
 #include <memory>
 #include <string>
 #include <cstddef>
-#include <boost/asio.hpp>
-#include <boost/utility/string_view.hpp>
+#include <asio.hpp>
+#include <string_view>
 
-using udp = boost::asio::ip::udp;
+using udp = asio::ip::udp;
 
 // The mask used to determine whether a STUN message is a request/response etc.
 const uint32_t kStunTypeMask = 0x0110;
@@ -45,9 +45,9 @@ class StunMessage {
     kAttrICEControlling = 0x802A
   };
 
-  StunMessage(boost::string_view local_ufrag,
-              boost::string_view local_password,
-              boost::string_view remote_ufrag);
+  StunMessage(std::string_view local_ufrag,
+              std::string_view local_password,
+              std::string_view remote_ufrag);
   bool Parse(uint8_t* data, size_t size);
   void SetXorMappedAddress(udp::endpoint* address);
   bool CreateResponse();
@@ -63,7 +63,7 @@ class StunMessage {
   std::unique_ptr<uint8_t[]> data_;
   size_t size_;
   bool has_use_candidate_;
-  boost::string_view local_ufrag_;
-  boost::string_view local_password_;
-  boost::string_view remote_ufrag_;
+  std::string local_ufrag_;
+  std::string local_password_;
+  std::string remote_ufrag_;
 };

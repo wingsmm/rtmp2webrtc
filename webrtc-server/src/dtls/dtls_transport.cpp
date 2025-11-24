@@ -16,7 +16,7 @@ std::map<DtlsTransport::Setup, std::string> DtlsTransport::setup_to_string_ = {
     {DtlsTransport::Setup::kPassive, "passive"},
     {DtlsTransport::Setup::kActPass, "actpass"}};
 
-DtlsTransport::DtlsTransport(boost::asio::io_context& io_context,
+DtlsTransport::DtlsTransport(asio::io_context& io_context,
                              Observer* listener)
     : io_context_{io_context}, listener_{listener} {
   setup_ = Setup::kUnknown;

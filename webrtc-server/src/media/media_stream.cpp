@@ -170,7 +170,7 @@ void StreamTrack::ReceivePacket(RtpPacket* pkt) {
   }
 }
 
-MediaStream::MediaStream(boost::asio::io_context& io_context, Observer* observer)
+MediaStream::MediaStream(asio::io_context& io_context, Observer* observer)
     : io_context_{io_context}, observer_{observer} {
   rtcp_timer_ = std::make_unique<Timer>(io_context_, this);
   rtcp_timer_->AsyncWait(200);

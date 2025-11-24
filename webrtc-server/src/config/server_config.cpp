@@ -8,9 +8,9 @@ ServerConfig& ServerConfig::GetInstance() {
   return server_config;
 }
 
-bool ServerConfig::Load(boost::string_view json_file_name) {
+bool ServerConfig::Load(std::string_view json_file_name) {
   try {
-    const auto data = toml::parse(json_file_name.data());
+    const auto data = toml::parse(std::string(json_file_name));
     ip_ = toml::find<std::string>(data, "ip");
     announced_ip_ = toml::find<std::string>(data, "announcedIp");
     signaling_server_port_  = toml::find<uint16_t>(data, "signalingServerPort");

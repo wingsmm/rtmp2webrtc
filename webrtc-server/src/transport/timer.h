@@ -1,6 +1,6 @@
 #pragma once
 
-#include <boost/asio.hpp>
+#include <asio.hpp>
 #include <memory>
 #include <thread>
 
@@ -13,7 +13,7 @@ class Timer {
   };
 
  public:
-  Timer(boost::asio::io_context& io_context, Listener* listener);
+  Timer(asio::io_context& io_context, Listener* listener);
   Timer& operator=(const Timer&) = delete;
   Timer(const Timer&) = delete;
   ~Timer();
@@ -21,8 +21,8 @@ class Timer {
   void AsyncWait(uint64_t timeout);
 
  private:
-  void OnTimeout(const boost::system::error_code& ec);
-  boost::asio::io_context& io_context_;
-  std::unique_ptr<boost::asio::deadline_timer> timer_;
+  void OnTimeout(const asio::error_code& ec);
+  asio::io_context& io_context_;
+  std::unique_ptr<asio::steady_timer> timer_;
   Listener* listener_;
 };

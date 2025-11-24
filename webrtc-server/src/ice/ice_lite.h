@@ -1,13 +1,13 @@
 #pragma once
 
-#include <boost/asio.hpp>
+#include <asio.hpp>
 #include <set>
 #include <string>
 #include <cstddef>
 
 #include "random.h"
 
-using udp = boost::asio::ip::udp;
+using udp = asio::ip::udp;
 
 class IceLite {
  public:

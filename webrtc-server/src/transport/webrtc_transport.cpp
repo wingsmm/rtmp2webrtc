@@ -12,7 +12,8 @@ WebrtcTransport::WebrtcTransport(const std::string& stream_id)
     : connection_established_(false), stream_id_{stream_id} {}
 
 void WebrtcTransport::OnMediaPacketGenerated(MediaPacket::Pointer packet) {
-  latch_.wait();
+  std::unique_lock<std::mutex> lock(latch_mutex_);
+  latch_cv_.wait(lock, [this] { return latch_count_ == 0; });
   if (connection_established_) {
     if (packet->PacketType() == MediaPacket::Type::kVideo) {
       static int video_count = 0;
@@ -57,8 +58,7 @@ bool WebrtcTransport::Start() {
   if (!dtls_transport_->Init())
     return false;
   if (work_thread_.get_id() == std::thread::id())
-    work_thread_ =
-        std::thread(boost::bind(&boost::asio::io_context::run, &message_loop_));
+    work_thread_ = std::thread([this] { message_loop_.run(); });
   return true;
 }
 
@@ -508,7 +508,11 @@ void WebrtcTransport::OnDtlsTransportSetup(SrtpSession::CipherSuite suite,
                                 remoteMasterKeySize))
     spdlog::error("Srtp revc session init failed.");
   connection_established_ = true;
-  latch_.try_count_down();
+  {
+    std::lock_guard<std::mutex> lock(latch_mutex_);
+    latch_count_ = 0;
+  }
+  latch_cv_.notify_all();
   spdlog::info("WebrtcTransport: connection established, ready to send media packets");
 }
 
@@ -523,6 +527,10 @@ void WebrtcTransport::OnDtlsTransportShutdown() {
 }
 
 void WebrtcTransport::Shutdown() {
-  latch_.try_count_down();
+  {
+    std::lock_guard<std::mutex> lock(latch_mutex_);
+    latch_count_ = 0;
+  }
+  latch_cv_.notify_all();
   WebrtcTransportManager::GetInstance().Remove(shared_from_this());
 }

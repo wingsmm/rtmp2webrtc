@@ -1,6 +1,6 @@
 #pragma once
 
-#include <boost/optional.hpp>
+#include <optional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -23,7 +23,7 @@ class MediaSourceManager {
    * @param Url of stream.
    * @return ID of stream.
    */
-  boost::optional<std::string> Add(const std::string& url);
+  std::optional<std::string> Add(const std::string& url);
 
   /**
    * @brief Remove and stop pull stream.

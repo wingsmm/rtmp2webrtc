@@ -2,7 +2,7 @@
 
 #include <cstdint>
 #include <string>
-#include <boost/utility/string_view.hpp>
+#include <string_view>
 
 class ServerConfig {  
  public:  
@@ -10,7 +10,7 @@ class ServerConfig {
   static ServerConfig& GetInstance();  
   
   // 从JSON文件中加载配置  
-  bool Load(boost::string_view json_file_name);  
+  bool Load(std::string_view json_file_name);  
   
   // 获取服务器的IP地址  
   const std::string& GetIp() const;  

@@ -3,7 +3,7 @@
 
 #include <assert.h>
 
-UdpSocket::UdpSocket(boost::asio::io_context& io_context,
+UdpSocket::UdpSocket(asio::io_context& io_context,
                      Observer* listener,
                      size_t init_receive_buffer_size)
     : io_context_(io_context),
@@ -17,12 +17,12 @@ UdpSocket::~UdpSocket() {
   Close();
 }
 
-bool UdpSocket::Listen(boost::string_view ip) {
+bool UdpSocket::Listen(std::string_view ip) {
   for (uint16_t i = min_port_; i <= max_port_; ++i) {
     try {
       socket_.reset(new udp::socket(
           io_context_,
-          udp::endpoint(boost::asio::ip::address::from_string(ip.data()), i)));
+          udp::endpoint(asio::ip::address::from_string(std::string(ip)), i)));
       spdlog::debug("Select port {}.", i);
       break;
     }
@@ -41,7 +41,7 @@ bool UdpSocket::Listen(boost::string_view ip) {
 
 void UdpSocket::SendData(const uint8_t* buf, size_t len, udp::endpoint* endpoint) {
   UdpMessage data;
-  data.buffer.reset(new uint8_t[len]);
+  data.buffer = std::shared_ptr<uint8_t[]>(new uint8_t[len]);
   memcpy(data.buffer.get(), buf, len);
   data.length = len;
   data.endpoint = *endpoint;
@@ -56,14 +56,15 @@ void UdpSocket::DoSend() {
     return;
   UdpMessage& data = send_queue_.front();
 
-  boost::system::error_code ignored_error;
+  asio::error_code ignored_error;
   socket_->async_send_to(
-      boost::asio::buffer(data.buffer.get(), data.length), data.endpoint,
-      boost::bind(&UdpSocket::HandSend, this, boost::asio::placeholders::error,
-                  boost::asio::placeholders::bytes_transferred));
+      asio::buffer(data.buffer.get(), data.length), data.endpoint,
+      [this](asio::error_code ec, size_t bytes) {
+        HandSend(ec, bytes);
+      });
 }
 
-void UdpSocket::HandSend(const boost::system::error_code& ec,
+void UdpSocket::HandSend(const asio::error_code& ec,
                          size_t bytes) {
   if (is_closing_)
     return;
@@ -84,7 +85,7 @@ void UdpSocket::Close() {
     return;
   is_closing_ = true;
 
-  boost::system::error_code ec;
+  asio::error_code ec;
   if (socket_) {
     socket_->shutdown(udp::socket::shutdown_both, ec);
     socket_->close();
@@ -100,23 +101,23 @@ unsigned short UdpSocket::GetListeningPort() {
 
 void UdpSocket::StartReceive() {
   if (!receive_data_.buffer)
-    receive_data_.buffer.reset(new uint8_t[init_receive_buffer_size_]);
+    receive_data_.buffer = std::shared_ptr<uint8_t[]>(new uint8_t[init_receive_buffer_size_]);
   assert(socket_);
 
   socket_->async_receive_from(
-      boost::asio::buffer(receive_data_.buffer.get(),
+      asio::buffer(receive_data_.buffer.get(),
                           init_receive_buffer_size_),
       receive_data_.endpoint,
-      boost::bind(&UdpSocket::HandleReceive, this,
-                  boost::asio::placeholders::error,
-                  boost::asio::placeholders::bytes_transferred));
+      [this](asio::error_code ec, size_t bytes) {
+        HandleReceive(ec, bytes);
+      });
 }
 
-void UdpSocket::HandleReceive(const boost::system::error_code& ec,
+void UdpSocket::HandleReceive(const asio::error_code& ec,
                               size_t bytes) {
   if (is_closing_)
     return;
-  if (!ec || ec == boost::asio::error::message_size) {
+  if (!ec || ec == asio::error::message_size) {
     if (listener_)
       listener_->OnUdpSocketDataReceive(receive_data_.buffer.get(), bytes,
                                  &receive_data_.endpoint);

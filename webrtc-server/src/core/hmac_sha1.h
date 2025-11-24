@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <boost/utility/string_view.hpp>
+#include <string_view>
 
 struct HmacDeleter {
   void operator()(HMAC_CTX* ctx) {
@@ -17,7 +17,7 @@ class HmacSha1 {
  public:
   static const uint32_t kSha1ResultLength = 20;
   HmacSha1();
-  uint8_t* Calculate(boost::string_view key, const uint8_t* data, size_t len);
+  uint8_t* Calculate(std::string_view key, const uint8_t* data, size_t len);
 
  private:
   uint8_t buffer_[kSha1ResultLength];

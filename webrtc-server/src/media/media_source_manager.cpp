@@ -7,7 +7,7 @@ MediaSourceManager& MediaSourceManager::GetInstance() {
   return manager;
 }
 
-boost::optional<std::string> MediaSourceManager::Add(const std::string& url) {
+std::optional<std::string> MediaSourceManager::Add(const std::string& url) {
   auto result = std::find_if(
       database_.begin(), database_.end(),
       [&url](std::pair<std::string, std::shared_ptr<MediaSource>> e) {
@@ -18,7 +18,7 @@ boost::optional<std::string> MediaSourceManager::Add(const std::string& url) {
 
   auto media_source = std::make_shared<MediaSource>();
   if (!media_source->Open(url))
-    return boost::none;
+    return std::nullopt;
   media_source->Start();
 
   std::string id = random_.RandomString(32);

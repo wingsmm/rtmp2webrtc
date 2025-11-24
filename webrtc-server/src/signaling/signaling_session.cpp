@@ -7,77 +7,158 @@
 #include "webrtc_transport_manager.h"
 
 #include <string>
+#include <chrono>
+#include <sstream>
 
-// 辅助函数，用于将 boost::basic_string_view 转换为 std::string  
-std::string to_string(const boost::string_view& sv) {  
-    return std::string(sv.data(), sv.size());  
-}  
+// Take ownership of the stream
+SignalingSession::SignalingSession(tcp::socket&& socket)
+    : socket_(std::move(socket)) {}
+
+// Start the asynchronous operation
+void SignalingSession::Run() {
+  DoRead();
+}
+
+void SignalingSession::DoRead() {
+  // Make the request empty before reading
+  request_ = {};
+  buffer_.consume(buffer_.size());  // Clear buffer
+
+  // Read until we get a complete HTTP request (until \r\n\r\n)
+  asio::async_read_until(socket_, buffer_, "\r\n\r\n",
+      [self = shared_from_this()](asio::error_code ec, std::size_t bytes_transferred) {
+        self->OnRead(ec, bytes_transferred);
+      });
+}
+
+void SignalingSession::OnRead(asio::error_code ec, std::size_t bytes_transferred) {
+  (void)bytes_transferred;
+
+  if (ec == asio::error::eof) {
+    return DoClose();
+  }
+
+  if (ec) {
+    spdlog::error("Signal session read failed. err = {}", ec.message());
+    return;
+  }
+
+  // Extract the request data from buffer
+  std::istream request_stream(&buffer_);
+  std::ostringstream request_oss;
+  request_oss << request_stream.rdbuf();
+  std::string request_str = request_oss.str();
+
+  // Check for Content-Length header to read body
+  if (simple_http::Parser::ParseRequest(request_str, request_)) {
+    // Check if there's a body to read
+    auto content_length_it = request_.headers.find("content-length");
+    if (content_length_it != request_.headers.end()) {
+      size_t content_length = std::stoul(content_length_it->second);
+      if (content_length > 0 && request_.body.size() < content_length) {
+        // Read remaining body
+        size_t remaining = content_length - request_.body.size();
+        asio::async_read(socket_, buffer_, asio::transfer_exactly(remaining),
+            [self = shared_from_this(), content_length](asio::error_code ec, std::size_t) {
+              if (!ec) {
+                std::istream body_stream(&self->buffer_);
+                std::ostringstream body_oss;
+                body_oss << body_stream.rdbuf();
+                self->request_.body += body_oss.str();
+                self->HandleRequest();
+              } else {
+                self->DoClose();
+              }
+            });
+        return;
+      }
+    }
+    
+    // No body or body already complete, handle request
+    HandleRequest();
+  } else {
+    spdlog::error("Failed to parse HTTP request");
+    DoClose();
+  }
+}
 
 void SignalingSession::HandleRequest() {
-
-  // 打印请求的基本信息  
-  spdlog::info("Request target: {}", to_string(request_.target()));  
-  spdlog::info("Request method: {}", to_string(request_.method_string()));   
+  // Print request info
+  std::string method_str = "UNKNOWN";
+  if (request_.GetMethod() == simple_http::Method::GET) method_str = "GET";
+  else if (request_.GetMethod() == simple_http::Method::POST) method_str = "POST";
+  else if (request_.GetMethod() == simple_http::Method::DELETE) method_str = "DELETE";
   
-  // 打印请求的头部信息  
-  for (const auto& header : request_) {  
-    spdlog::info("Request header [{}]: {}", to_string(header.name_string()), to_string(header.value()));  
-  }  
+  spdlog::info("Request target: {}", request_.GetTarget());
+  spdlog::info("Request method: {}", method_str);
   
-  // 如果请求有体，打印请求体  
-  if (!request_.body().empty()) {  
-    spdlog::info("Request body: {}", to_string(request_.body()));  
-  }  
+  // Print headers
+  for (const auto& [key, value] : request_.headers) {
+    spdlog::info("Request header [{}]: {}", key, value);
+  }
+  
+  // Print body if present
+  if (!request_.GetBody().empty()) {
+    spdlog::info("Request body: {}", request_.GetBody());
+  }
 
   nlohmann::json response_json;
 
-  if (request_.target() == "/play") {
-    if (request_.method() == http::verb::post) {
-      nlohmann::json json = nlohmann::json::parse(request_.body());
-      auto media_source = MediaSourceManager::GetInstance().Query(json["streamId"]);
-
-      if (media_source) {
-        spdlog::info("Found media source for streamId: {}", json["streamId"].get<std::string>());
-        auto webrtc_transport =  std::make_shared<WebrtcTransport>(json["streamId"]);
-        if (webrtc_transport->SetOffer(json["offer"]) && webrtc_transport->Start()) {
-          media_source->RegisterObserver(webrtc_transport.get());
-          spdlog::info("WebrtcTransport registered as observer for media source");
-          auto sdp = webrtc_transport->CreateAnswer();
-          WebrtcTransportManager::GetInstance().Add(webrtc_transport);
-          response_json["error"] = false;
-          response_json["answer"] = sdp;
-          spdlog::info("WebRTC play request successful, answer SDP generated");
+  std::string target = request_.target;
+  if (target == "/play") {
+    if (request_.GetMethod() == simple_http::Method::POST) {
+      try {
+        nlohmann::json json = nlohmann::json::parse(request_.GetBody());
+        auto media_source = MediaSourceManager::GetInstance().Query(json["streamId"]);
+        
+        if (media_source) {
+          auto webrtc_transport = std::make_shared<WebrtcTransport>(json["streamId"]);
+          if (webrtc_transport->SetOffer(json["offer"]) && webrtc_transport->Start()) {
+            media_source->RegisterObserver(webrtc_transport.get());
+            auto sdp = webrtc_transport->CreateAnswer();
+            WebrtcTransportManager::GetInstance().Add(webrtc_transport);
+            response_json["error"] = false;
+            response_json["answer"] = sdp;
+            spdlog::info("WebRTC play request successful, answer SDP generated");
+          } else {
+            spdlog::error("WebrtcTransport SetOffer or Start failed");
+            response_json["error"] = true;
+          }
         } else {
-          spdlog::error("WebrtcTransport SetOffer or Start failed");
+          spdlog::error("Media source not found for streamId: {}", json["streamId"].get<std::string>());
           response_json["error"] = true;
         }
-      } else {
-        spdlog::error("Media source not found for streamId: {}", json["streamId"].get<std::string>());
+      } catch (const std::exception& e) {
+        spdlog::error("Failed to parse JSON: {}", e.what());
         response_json["error"] = true;
       }
     }
-  } else if (request_.target().starts_with("/streams")) {
-    if (request_.method() == http::verb::get)
+  } else if (request_.TargetStartsWith("/streams")) {
+    if (request_.GetMethod() == simple_http::Method::GET) {
       response_json = MediaSourceManager::GetInstance().List();
-    else if (request_.method() == http::verb::post) {
-      nlohmann::json req_json = nlohmann::json::parse(request_.body());
-      std::string url = req_json["url"];
-
-      auto result = MediaSourceManager::GetInstance().Add(url);
-      if (result) {
-        response_json["error"] = false;
-        response_json["id"] = *result;
-      } else {
+    } else if (request_.GetMethod() == simple_http::Method::POST) {
+      try {
+        nlohmann::json req_json = nlohmann::json::parse(request_.GetBody());
+        std::string url = req_json["url"];
+        
+        auto result = MediaSourceManager::GetInstance().Add(url);
+        if (result) {
+          response_json["error"] = false;
+          response_json["id"] = *result;
+        } else {
+          response_json["error"] = true;
+        }
+      } catch (const std::exception& e) {
+        spdlog::error("Failed to parse JSON: {}", e.what());
         response_json["error"] = true;
       }
-    } else if (request_.method() == http::verb::delete_) {
-      auto target = request_.target();
+    } else if (request_.GetMethod() == simple_http::Method::DELETE) {
       auto pos = target.find("/streams/");
       if (pos == std::string::npos) {
         response_json["error"] = true;
       } else {
         auto id = target.substr(pos + strlen("/streams/"));
-        MediaSourceManager::GetInstance().Remove({id.data(), id.size()});
+        MediaSourceManager::GetInstance().Remove(id);
       }
     } else {
       response_json["error"] = true;
@@ -86,65 +167,33 @@ void SignalingSession::HandleRequest() {
     response_json["error"] = true;
   }
 
-  response_.set(http::field::server, BOOST_BEAST_VERSION_STRING);
-  response_.set(http::field::content_type, "text/plain");
-  response_.set(http::field::access_control_allow_origin, "*");
-  response_.keep_alive(request_.keep_alive());
-  response_.body() = response_json.dump();
-
-  http::async_write(stream_, response_,
-    beast::bind_front_handler(&SignalingSession::OnWrite, shared_from_this(), response_.need_eof()));
-}
-
-// Take ownership of the stream
-SignalingSession::SignalingSession(tcp::socket&& socket)
-    : stream_(std::move(socket)) {}
-
-// Start the asynchronous operation
-void SignalingSession::Run() {
-  DoRead();
-}
-
-void SignalingSession::DoRead() {
-  // Make the request empty before reading,
-  // otherwise the operation behavior is undefined.
-  request_ = {};
-
-  // Set the timeout.
-  stream_.expires_after(std::chrono::seconds(30));
-
-  // Read a request
-  http::async_read(stream_, buffer_, request_,
-                   beast::bind_front_handler(&SignalingSession::OnRead,  shared_from_this()));
-}
-
-void SignalingSession::OnRead(beast::error_code ec,  std::size_t bytes_transferred) {
-  boost::ignore_unused(bytes_transferred);
-
-  // This means they closed the connection
-  if (ec == http::error::end_of_stream)
-    return DoClose();
-
-  if (ec) {
-    spdlog::error("Signal session read failed. err = {}", ec.message());
-    return;
+  // Build response
+  response_ = {};
+  response_.SetHeader("Server", "WebrtcStreamServer/1.0");
+  response_.SetHeader("Content-Type", "application/json");
+  response_.SetHeader("Access-Control-Allow-Origin", "*");
+  response_.SetBody(response_json.dump());
+  
+  if (!request_.KeepAlive()) {
+    response_.need_eof = true;
   }
 
-  // Send the response
-  HandleRequest();
+  // Send response
+  std::string response_str = simple_http::Parser::SerializeResponse(response_);
+  asio::async_write(socket_, asio::buffer(response_str),
+      [self = shared_from_this()](asio::error_code ec, std::size_t bytes_transferred) {
+        (void)bytes_transferred;
+        self->OnWrite(ec);
+      });
 }
 
-void SignalingSession::OnWrite(bool close,  beast::error_code ec, std::size_t bytes_transferred) {
-  boost::ignore_unused(bytes_transferred);
-
+void SignalingSession::OnWrite(asio::error_code ec) {
   if (ec) {
     spdlog::error("Signaling session write failed. err = {}", ec.message());
     return;
   }
 
-  if (close) {
-    // This means we should close the connection, usually because
-    // the response indicated the "Connection: close" semantic.
+  if (response_.NeedEof()) {
     return DoClose();
   }
 
@@ -154,8 +203,7 @@ void SignalingSession::OnWrite(bool close,  beast::error_code ec, std::size_t by
 
 void SignalingSession::DoClose() {
   // Send a TCP shutdown
-  beast::error_code ec;
-  stream_.socket().shutdown(tcp::socket::shutdown_send, ec);
-
+  asio::error_code ec;
+  socket_.shutdown(tcp::socket::shutdown_send, ec);
   // At this point the connection is closed gracefully
 }

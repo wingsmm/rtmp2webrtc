@@ -13,7 +13,7 @@ WebrtcTransportManager& WebrtcTransportManager::GetInstance() {
 
 void WebrtcTransportManager::Start() {
   if (work_thread_.get_id() == std::thread::id())
-    work_thread_ = std::thread(boost::bind(&boost::asio::io_context::run, &message_loop_));
+    work_thread_ = std::thread([this] { message_loop_.run(); });
 }
 
 void WebrtcTransportManager::Add(std::shared_ptr<WebrtcTransport> webrtc_transport) {

@@ -3,7 +3,7 @@
 #include <iostream>
 #include <vector>
 
-#include "boost/asio.hpp"
+#include <asio.hpp>
 #include "dtls_context.h"
 #include "hmac_sha1.h"
 #include "media_source_manager.h"
@@ -43,8 +43,8 @@ int main(int argc, char* argv[]) {
     return EXIT_FAILURE;
   }
 
-  // 创建Boost Asio IO上下文和信令服务器实例 
-  boost::asio::io_context ioc;
+  // 创建Asio IO上下文和信令服务器实例 
+  asio::io_context ioc;
   std::shared_ptr<SignalingServer> server = std::make_shared<SignalingServer>(ioc);
 
   // 启动信令服务器
@@ -55,9 +55,9 @@ int main(int argc, char* argv[]) {
   }
  
   // 处理系统信号（如SIGINT）以便优雅关闭
-  boost::asio::signal_set signals(ioc, SIGINT);
+  asio::signal_set signals(ioc, SIGINT);
   signals.async_wait(
-      [&](const boost::system::error_code& error, int signal_number) {
+      [&](const asio::error_code& error, int signal_number) {
         if (signal_number == SIGINT && !error) {
           ioc.stop();
           MediaSourceManager::GetInstance().StopAll();

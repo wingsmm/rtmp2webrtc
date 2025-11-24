@@ -2,7 +2,7 @@
 
 #include <chrono>
 #include <iterator>
-#include <boost/utility/string_view.hpp>
+#include <string_view>
 #include "spdlog/spdlog.h"
 #include "spdlog/fmt/bin_to_hex.h"
 
@@ -13,7 +13,7 @@ int64_t TimeMillis() {
 }
 
 void DumpHex(const uint8_t* data, size_t size) {
-  boost::string_view str((char*)data, size);
+  std::string_view str((char*)data, size);
   spdlog::debug("{:n}", spdlog::to_hex(str));
 }
 

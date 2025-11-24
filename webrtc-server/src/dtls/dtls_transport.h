@@ -8,7 +8,7 @@
 #include <openssl/ssl.h>
 
 #include <atomic>
-#include <boost/asio.hpp>
+#include <asio.hpp>
 #include <map>
 #include <memory>
 #include <string>
@@ -35,7 +35,7 @@ class DtlsTransport : public Timer::Listener {
     virtual void OnDtlsTransportSendData(const uint8_t* data, size_t len) = 0;
   };
 
-  DtlsTransport(boost::asio::io_context& io_context, Observer* listener);
+  DtlsTransport(asio::io_context& io_context, Observer* listener);
   ~DtlsTransport();
 
   bool Init();
@@ -58,7 +58,7 @@ class DtlsTransport : public Timer::Listener {
   bool CheckRemoteCertificate();
   bool ExtractSrtpParams();
 
-  boost::asio::io_context& io_context_;
+  asio::io_context& io_context_;
   SSL* ssl_;
   BIO* read_bio_;
   BIO* write_bio_;

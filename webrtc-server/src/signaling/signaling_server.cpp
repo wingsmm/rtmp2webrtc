@@ -1,15 +1,14 @@
 #include "signaling_server.h"
 
-#include "boost/beast.hpp"
 #include "signaling_session.h"
 #include "spdlog/spdlog.h"
 
-SignalingServer::SignalingServer(boost::asio::io_context& io_context)
+SignalingServer::SignalingServer(asio::io_context& io_context)
     : ioc_{io_context}, acceptor_(net::make_strand(ioc_)) {}
 
-bool SignalingServer::Start(boost::string_view ip, uint16_t port) {
-  boost::system::error_code ec;
-  auto const address = net::ip::make_address(ip.data());
+bool SignalingServer::Start(std::string_view ip, uint16_t port) {
+  asio::error_code ec;
+  auto const address = net::ip::make_address(std::string(ip));
   auto endpoint = tcp::endpoint{address, port};
 
   acceptor_.open(endpoint.protocol(), ec);
@@ -47,7 +46,7 @@ void SignalingServer::DoAccept() {
                                    std::placeholders::_2));
 }
 
-void SignalingServer::OnAccept(boost::system::error_code ec, tcp::socket socket) {
+void SignalingServer::OnAccept(asio::error_code ec, tcp::socket socket) {
   if (ec) {
     spdlog::error("Signaling server accept failed. ec = {}", ec.message());
   } else {
