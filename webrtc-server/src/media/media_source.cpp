@@ -6,6 +6,7 @@
 #include "utils.h"
 #include "spdlog/spdlog.h"
 #include "server_config.h"
+#include "media_packet_pool.h"
 
 bool MediaSource::IsIOTimeout() {
   int64_t io_time = TimeMillis() - last_io_time_;
@@ -276,7 +277,7 @@ void MediaSource::ReadPacket() {
         }
       }
 
-      auto p = std::make_shared<MediaPacket>(&packet);
+      auto p = MediaPacketPool::GetInstance().Acquire(&packet);
       p->PacketType(MediaPacket::Type::kVideo);
       video_packet_count++;
       video_packet_count_++;
@@ -307,7 +308,7 @@ void MediaSource::ReadPacket() {
             pkt->pts += first_audio_packet_timestamp_ms_;
             pkt->dts = pkt->pts;
           }
-          auto p = std::make_shared<MediaPacket>(pkt);
+          auto p = MediaPacketPool::GetInstance().Acquire(pkt);
           p->PacketType(MediaPacket::Type::kAudio);
           audio_packet_count++;
           audio_packet_count_++;

@@ -8,6 +8,14 @@ MediaPacket::~MediaPacket() {
   av_packet_unref(&packet_);
 }
 
+void MediaPacket::Reset(AVPacket* pkt) {
+  av_packet_unref(&packet_);
+  type_ = Type::kVideo;
+  if (pkt) {
+    av_packet_ref(&packet_, pkt);
+  }
+}
+
 uint8_t* MediaPacket::Data() const {
   return packet_.data;
 }

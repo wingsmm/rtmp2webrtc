@@ -20,6 +20,8 @@ class MediaPacket {
   explicit MediaPacket(AVPacket* pkt);
   ~MediaPacket();
 
+  void Reset(AVPacket* pkt);
+
   uint8_t* Data() const;
   size_t Size() const;
   Type PacketType() const;
