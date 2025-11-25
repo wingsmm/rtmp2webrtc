@@ -14,6 +14,9 @@ enableGopCache = true
 # GOP 缓存最大大小（包数量，默认 1000）
 # 当缓存超过此大小时，会自动删除最旧的包（FIFO 淘汰策略）
 gopCacheMaxSize = 1000
+# MediaPacketPool 最大池大小（包数量，默认 100）
+# 当池超过此大小时，新释放的对象会被直接删除，不再返回池中
+mediaPacketPoolMaxSize = 100
 # Log level (case-insensitive): trace, debug, info, warn, error/err, critical, off
 logLevel = "info"
 # Log sampling interval in seconds (default: 5)

@@ -7,6 +7,7 @@
 #include <asio.hpp>
 #include "dtls_context.h"
 #include "hmac_sha1.h"
+#include "media_packet_pool.h"
 #include "media_source_manager.h"
 #include "server_config.h"
 #include "signaling_server.h"
@@ -42,6 +43,11 @@ int main(int argc, char* argv[]) {
   }
 
   spdlog::set_level(StringToLogLevel(ServerConfig::GetInstance().GetLogLevel()));
+
+  // 从配置中读取 MediaPacketPool 最大池大小并设置
+  size_t max_pool_size = ServerConfig::GetInstance().GetMediaPacketPoolMaxSize();
+  MediaPacketPool::GetInstance().SetMaxPoolSize(max_pool_size);
+  spdlog::debug("MediaPacketPool: max pool size set to {} packets", max_pool_size);
 
   // 启动WebRTC传输管理器 
   WebrtcTransportManager::GetInstance().Start();

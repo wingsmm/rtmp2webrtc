@@ -16,13 +16,19 @@ class MediaPacketPool {
 
   MediaPacket::Pointer Acquire(AVPacket* pkt);
   void Release(MediaPacket* packet);
+  
+  // 设置最大池大小
+  void SetMaxPoolSize(size_t max_size);
+  
+  // 获取最大池大小
+  size_t GetMaxPoolSize() const { return max_pool_size_; }
 
  private:
-  MediaPacketPool() = default;
+  MediaPacketPool() : max_pool_size_(100) {}  // 默认最大池大小 100
   ~MediaPacketPool() = default;
 
   std::mutex mutex_;
   std::queue<std::unique_ptr<MediaPacket>> pool_;
-  static constexpr size_t kMaxPoolSize = 100;
+  size_t max_pool_size_;  // 最大池大小（包数量）
 };
 

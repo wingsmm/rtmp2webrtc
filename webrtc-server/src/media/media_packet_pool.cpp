@@ -30,11 +30,16 @@ void MediaPacketPool::Release(MediaPacket* packet) {
   
   std::lock_guard<std::mutex> lock(mutex_);
   
-  if (pool_.size() < kMaxPoolSize) {
+  if (pool_.size() < max_pool_size_) {
     std::unique_ptr<MediaPacket> ptr(packet);
     pool_.push(std::move(ptr));
   } else {
     delete packet;
   }
+}
+
+void MediaPacketPool::SetMaxPoolSize(size_t max_size) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  max_pool_size_ = max_size;
 }
 

@@ -29,6 +29,9 @@ bool ServerConfig::Load(std::string_view json_file_name) {
     // gopCacheMaxSize 为可选字段，如果不存在则使用默认值 1000
     gop_cache_max_size_ = data.contains("gopCacheMaxSize") 
         ? toml::find<size_t>(data, "gopCacheMaxSize") : 1000;
+    // mediaPacketPoolMaxSize 为可选字段，如果不存在则使用默认值 100
+    media_packet_pool_max_size_ = data.contains("mediaPacketPoolMaxSize") 
+        ? toml::find<size_t>(data, "mediaPacketPoolMaxSize") : 100;
   } catch (...) {
     spdlog::error("Parse config file failed.");
     return false;
@@ -79,4 +82,8 @@ int ServerConfig::GetRtmpTimeout() const {
 
 size_t ServerConfig::GetGopCacheMaxSize() const {
   return gop_cache_max_size_;
+}
+
+size_t ServerConfig::GetMediaPacketPoolMaxSize() const {
+  return media_packet_pool_max_size_;
 }

@@ -45,6 +45,9 @@ class ServerConfig {
   // 获取 GOP 缓存最大大小（包数量）
   size_t GetGopCacheMaxSize() const;
   
+  // 获取 MediaPacketPool 最大池大小（包数量）
+  size_t GetMediaPacketPoolMaxSize() const;
+  
  private:  
   // 私有构造函数，确保单例模式  
   ServerConfig() = default;  
@@ -81,4 +84,7 @@ class ServerConfig {
   
   // GOP 缓存最大大小（包数量，默认 1000）
   size_t gop_cache_max_size_;
+  
+  // MediaPacketPool 最大池大小（包数量，默认 100）
+  size_t media_packet_pool_max_size_;
 };
