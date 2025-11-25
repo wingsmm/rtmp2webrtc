@@ -55,3 +55,15 @@ std::shared_ptr<MediaSource> MediaSourceManager::Query(const std::string& id) {
   auto result = database_.find(id);
   return (result == database_.end()) ? nullptr : (*result).second;
 }
+
+size_t MediaSourceManager::GetActiveStreamCount() const {
+  return database_.size();
+}
+
+uint64_t MediaSourceManager::GetTotalPacketCount() const {
+  uint64_t total = 0;
+  for (const auto& pair : database_) {
+    total += pair.second->GetTotalPacketCount();
+  }
+  return total;
+}

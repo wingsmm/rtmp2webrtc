@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <memory>
 #include <string>
@@ -52,6 +53,18 @@ class MediaSourceManager {
    *
    */
   void StopAll();
+
+  /**
+   * @brief Get the count of active streams.
+   * @return Number of active streams.
+   */
+  size_t GetActiveStreamCount() const;
+
+  /**
+   * @brief Get the total count of packets from all streams.
+   * @return Total number of packets (video + audio).
+   */
+  uint64_t GetTotalPacketCount() const;
 
  private:
   MediaSourceManager() = default;

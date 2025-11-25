@@ -1,12 +1,15 @@
 #pragma once
 
 #include <asio.hpp>
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <memory>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <cstddef>
+#include <cstdint>
 
 #include "dtls_transport.h"
 #include "ice_lite.h"
@@ -31,6 +34,18 @@ class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
   bool SetOffer(const std::string& offer);
   bool Start();
   void Stop();
+
+  /**
+   * @brief Get the count of RTP packets sent.
+   * @return Number of RTP packets sent.
+   */
+  uint64_t GetRtpPacketCount() const;
+
+  /**
+   * @brief Get the average delay in milliseconds.
+   * @return Average delay in milliseconds, or 0 if no samples.
+   */
+  uint64_t GetAverageDelayMs() const;
 
  private:
   void WritePacket(char* buf, int len);
@@ -89,4 +104,13 @@ class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
   std::mutex latch_mutex_;
   std::condition_variable latch_cv_;
   int latch_count_{1};
+  
+  // 统计信息（线程安全）
+  std::atomic<uint64_t> rtp_packet_count_{0};
+  std::atomic<uint64_t> total_delay_ms_{0};
+  std::atomic<uint64_t> delay_sample_count_{0};
+  
+  // 用于延迟统计：记录最近接收的 MediaPacket 时间戳
+  std::mutex packet_timestamps_mutex_;
+  int64_t last_media_packet_receive_time_{0};  // 最近接收 MediaPacket 的时间戳
 };

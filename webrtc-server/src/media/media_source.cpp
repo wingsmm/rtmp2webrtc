@@ -279,6 +279,7 @@ void MediaSource::ReadPacket() {
       auto p = std::make_shared<MediaPacket>(&packet);
       p->PacketType(MediaPacket::Type::kVideo);
       video_packet_count++;
+      video_packet_count_++;
       // 基于时间间隔而非包数量控制日志频率
       int64_t current_time = TimeMillis();
       int sampling_interval_ms = ServerConfig::GetInstance().GetLogSamplingInterval() * 1000;
@@ -309,6 +310,7 @@ void MediaSource::ReadPacket() {
           auto p = std::make_shared<MediaPacket>(pkt);
           p->PacketType(MediaPacket::Type::kAudio);
           audio_packet_count++;
+          audio_packet_count_++;
           // 基于时间间隔而非包数量控制日志频率
           int64_t current_time = TimeMillis();
           int sampling_interval_ms = ServerConfig::GetInstance().GetLogSamplingInterval() * 1000;
@@ -328,4 +330,16 @@ void MediaSource::ReadPacket() {
     }
     av_packet_unref(&packet);
   }
+}
+
+uint64_t MediaSource::GetVideoPacketCount() const {
+  return video_packet_count_.load();
+}
+
+uint64_t MediaSource::GetAudioPacketCount() const {
+  return audio_packet_count_.load();
+}
+
+uint64_t MediaSource::GetTotalPacketCount() const {
+  return video_packet_count_.load() + audio_packet_count_.load();
 }

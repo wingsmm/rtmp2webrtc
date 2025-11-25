@@ -107,7 +107,27 @@ void SignalingSession::HandleRequest() {
   nlohmann::json response_json;
 
   std::string target = request_.target;
-  if (target == "/play") {
+  if (target == "/stats") {
+    if (request_.GetMethod() == simple_http::Method::GET) {
+      size_t active_streams = MediaSourceManager::GetInstance().GetActiveStreamCount();
+      size_t active_clients = WebrtcTransportManager::GetInstance().GetActiveClientCount();
+      uint64_t total_packets = MediaSourceManager::GetInstance().GetTotalPacketCount();
+      uint64_t total_rtp_packets = WebrtcTransportManager::GetInstance().GetTotalRtpPacketCount();
+      uint64_t average_delay_ms = WebrtcTransportManager::GetInstance().GetAverageDelayMs();
+      
+      nlohmann::json stats_data;
+      stats_data["activeStreams"] = active_streams;
+      stats_data["activeClients"] = active_clients;
+      stats_data["totalPackets"] = total_packets;
+      stats_data["totalRtpPackets"] = total_rtp_packets;
+      stats_data["averageDelayMs"] = average_delay_ms;
+      
+      response_json = webrtc_server::CreateSuccessResponse(stats_data);
+    } else {
+      response_json = webrtc_server::CreateErrorResponse(
+          webrtc_server::ErrorCode::METHOD_NOT_ALLOWED);
+    }
+  } else if (target == "/play") {
     if (request_.GetMethod() == simple_http::Method::POST) {
       try {
         nlohmann::json json = nlohmann::json::parse(request_.GetBody());

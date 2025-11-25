@@ -35,6 +35,24 @@ class MediaSource {
   void DeregisterObserver(Observer* observer);
   const std::string& Url() const;
 
+  /**
+   * @brief Get the count of video packets generated.
+   * @return Number of video packets.
+   */
+  uint64_t GetVideoPacketCount() const;
+
+  /**
+   * @brief Get the count of audio packets generated.
+   * @return Number of audio packets.
+   */
+  uint64_t GetAudioPacketCount() const;
+
+  /**
+   * @brief Get the total count of packets generated (video + audio).
+   * @return Total number of packets.
+   */
+  uint64_t GetTotalPacketCount() const;
+
  private:
   void ReadPacket();
   static int InterruptCB(void* opaque);
@@ -62,4 +80,8 @@ class MediaSource {
   std::unique_ptr<OpusTranscoder> opus_transcoder_;
   AVBSFContext* bit_stream_filter_{nullptr};
   GopCache gop_cache_;
+  
+  // 包计数器（线程安全）
+  std::atomic<uint64_t> video_packet_count_{0};
+  std::atomic<uint64_t> audio_packet_count_{0};
 };

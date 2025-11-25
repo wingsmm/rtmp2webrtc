@@ -8,6 +8,7 @@
 #include "server_config.h"
 #include "stun_message.h"
 #include "shared_udp_socket.h"
+#include "utils.h"
 
 // 全局变量：控制日志打印频率
 static const int kLogVideoPacketInterval = 300;   // 视频包打印间隔
@@ -489,6 +490,22 @@ void WebrtcTransport::OnRtpPacketSend(uint8_t* data, int size) {
                   rtp_count, selected_endpoint_.address().to_string());
   }
   
+  // 更新 RTP 包计数器
+  rtp_packet_count_++;
+  
+  // 延迟统计：计算从 MediaPacket 接收到 RTP 发送的延迟
+  int64_t send_time = TimeMillis();
+  {
+    std::lock_guard<std::mutex> lock(packet_timestamps_mutex_);
+    if (last_media_packet_receive_time_ > 0) {
+      int64_t delay = send_time - last_media_packet_receive_time_;
+      if (delay > 0 && delay < 10000) {  // 合理的延迟范围：0-10秒
+        total_delay_ms_ += delay;
+        delay_sample_count_++;
+      }
+    }
+  }
+  
   memcpy(protect_buffer_, data, size);
   int length = 0;
   send_srtp_session_->ProtectRtp(protect_buffer_, size, 65536, &length);
@@ -501,10 +518,25 @@ void WebrtcTransport::OnRtpPacketSend(uint8_t* data, int size) {
 }
 
 void WebrtcTransport::OnIncomingH264Packet(MediaPacket::Pointer packet) {
+  // 记录包接收时间戳，用于延迟统计
+  // 注意：一个 MediaPacket 可能生成多个 RTP 包，使用最近的时间戳
+  int64_t receive_time = TimeMillis();
+  {
+    std::lock_guard<std::mutex> lock(packet_timestamps_mutex_);
+    last_media_packet_receive_time_ = receive_time;
+  }
+  
   media_stream_->ReceiveH264Packet(packet);
 }
 
 void WebrtcTransport::OnIncomingOpusPacket(MediaPacket::Pointer packet) {
+  // 记录包接收时间戳，用于延迟统计
+  int64_t receive_time = TimeMillis();
+  {
+    std::lock_guard<std::mutex> lock(packet_timestamps_mutex_);
+    last_media_packet_receive_time_ = receive_time;
+  }
+  
   media_stream_->ReceiveOpusPacket(packet);
 }
 
@@ -556,6 +588,18 @@ void WebrtcTransport::ProcessUdpDataInOwnThread(uint8_t* data,
   } else {
     spdlog::debug("Received unknown packet type, {} bytes", len);
   }
+}
+
+uint64_t WebrtcTransport::GetRtpPacketCount() const {
+  return rtp_packet_count_.load();
+}
+
+uint64_t WebrtcTransport::GetAverageDelayMs() const {
+  uint64_t count = delay_sample_count_.load();
+  if (count == 0) {
+    return 0;
+  }
+  return total_delay_ms_.load() / count;
 }
 
 void WebrtcTransport::OnUdpSocketError() {
