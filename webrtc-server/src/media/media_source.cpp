@@ -112,7 +112,7 @@ void MediaSource::RegisterObserver(Observer* observer) {
   bool need_reopen = false;
   bool need_restart = false;
   {
-    std::lock_guard<std::mutex> guard(observers_mutex_);
+    std::unique_lock<std::shared_mutex> guard(observers_mutex_);
     
     // 检查是否需要重新打开流（如果stream_context_已经被关闭）
     if (stream_context_ == nullptr && !url_.empty()) {
@@ -153,7 +153,7 @@ void MediaSource::RegisterObserver(Observer* observer) {
 }
 
 void MediaSource::CheckNewObserver() {
-  std::lock_guard<std::mutex> guard(observers_mutex_);
+  std::unique_lock<std::shared_mutex> guard(observers_mutex_);
   auto cached_packets = gop_cache_.GetCachedPackets();
   size_t cache_size = cached_packets.size();
 
@@ -174,7 +174,7 @@ void MediaSource::CheckNewObserver() {
 void MediaSource::DeregisterObserver(Observer* observer) {
   bool should_stop = false;
   {
-    std::lock_guard<std::mutex> guard(observers_mutex_);
+    std::unique_lock<std::shared_mutex> guard(observers_mutex_);
     auto result = std::find(observers_.begin(), observers_.end(), observer);
     if (result != observers_.end())
       observers_.erase(result);
@@ -237,7 +237,7 @@ void MediaSource::Start() {
 }
 
 void MediaSource::StreamEnd() {
-  std::lock_guard<std::mutex> guard(observers_mutex_);
+  std::unique_lock<std::shared_mutex> guard(observers_mutex_);
   for (auto observer : observers_)
     observer->OnMediaSouceEnd();
 }
@@ -288,7 +288,7 @@ void MediaSource::ReadPacket() {
                       video_packet_count, observers_.size());
         last_video_log_time_ = current_time;
       }
-      std::lock_guard<std::mutex> guard(observers_mutex_);
+      std::shared_lock<std::shared_mutex> guard(observers_mutex_);
       for (auto observer : observers_)
         observer->OnMediaPacketGenerated(p);
       if (ServerConfig::GetInstance().GetEnableGopCache())
@@ -319,7 +319,7 @@ void MediaSource::ReadPacket() {
                           audio_packet_count, observers_.size());
             last_audio_log_time_ = current_time;
           }
-          std::lock_guard<std::mutex> guard(observers_mutex_);
+          std::shared_lock<std::shared_mutex> guard(observers_mutex_);
           for (auto observer : observers_)
             observer->OnMediaPacketGenerated(p);
             if (ServerConfig::GetInstance().GetEnableGopCache())
