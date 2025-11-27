@@ -28,10 +28,22 @@ bool ServerConfig::Load(std::string_view json_file_name) {
         ? toml::find<int>(data, "rtmpTimeout") : 10;
     // gopCacheMaxSize 为可选字段，如果不存在则使用默认值 1000
     gop_cache_max_size_ = data.contains("gopCacheMaxSize") 
-        ? toml::find<size_t>(data, "gopCacheMaxSize") : 1000;
+      ? toml::find<size_t>(data, "gopCacheMaxSize") : 1000;
     // mediaPacketPoolMaxSize 为可选字段，如果不存在则使用默认值 100
     media_packet_pool_max_size_ = data.contains("mediaPacketPoolMaxSize") 
         ? toml::find<size_t>(data, "mediaPacketPoolMaxSize") : 100;
+    // enableFileRecording 为可选字段，如果不存在则使用默认值 false
+    enable_file_recording_ = data.contains("enableFileRecording") 
+        ? toml::find<bool>(data, "enableFileRecording") : false;
+    // recordFilePath 为可选字段，如果不存在则使用默认值 "recordings"
+    record_file_path_ = data.contains("recordFilePath") 
+        ? toml::find<std::string>(data, "recordFilePath") : "recordings";
+    // keyframeTimeoutMs 为可选字段，默认 2000 ms
+    keyframe_timeout_ms_ = data.contains("keyframeTimeoutMs")
+      ? toml::find<int>(data, "keyframeTimeoutMs") : 2000;
+    // pliCooldownMs 为可选字段，默认 1000 ms
+    pli_cooldown_ms_ = data.contains("pliCooldownMs")
+      ? toml::find<int>(data, "pliCooldownMs") : 1000;
   } catch (...) {
     spdlog::error("Parse config file failed.");
     return false;
@@ -80,10 +92,26 @@ int ServerConfig::GetRtmpTimeout() const {
   return rtmp_timeout_seconds_;
 }
 
+int ServerConfig::GetKeyframeTimeoutMs() const {
+  return keyframe_timeout_ms_;
+}
+
+int ServerConfig::GetPliCooldownMs() const {
+  return pli_cooldown_ms_;
+}
+
 size_t ServerConfig::GetGopCacheMaxSize() const {
   return gop_cache_max_size_;
 }
 
 size_t ServerConfig::GetMediaPacketPoolMaxSize() const {
   return media_packet_pool_max_size_;
+}
+
+bool ServerConfig::GetEnableFileRecording() const {
+  return enable_file_recording_;
+}
+
+const std::string& ServerConfig::GetRecordFilePath() const {
+  return record_file_path_;
 }

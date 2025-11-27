@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <title>WebRTC Screen Share Publisher</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 20px;
+    }
+
+    video {
+      border: 1px solid #000;
+      width: 100%;
+      max-width: 800px;
+      height: auto;
+      background: #000;
+    }
+
+    #input {
+      border: 1px solid #ccc;
+      padding: 15px;
+      margin: 10px 0;
+      background: #f9f9f9;
+    }
+
+    #input label {
+      display: block;
+      margin: 10px 0 5px 0;
+      font-weight: bold;
+    }
+
+    #input input {
+      width: 100%;
+      max-width: 500px;
+      padding: 8px;
+      margin-bottom: 10px;
+      box-sizing: border-box;
+    }
+
+    #controls {
+      border: 1px solid #ccc;
+      padding: 15px;
+      margin: 10px 0;
+      background: #f9f9f9;
+    }
+
+    .control-section {
+      border: 1px solid #ddd;
+      padding: 15px;
+      margin: 10px 0;
+      background: #fff;
+      border-radius: 4px;
+    }
+
+    .control-section h3 {
+      margin-top: 0;
+      margin-bottom: 10px;
+      color: #333;
+    }
+
+    .status-info {
+      margin: 10px 0;
+      padding: 8px;
+      background: #f5f5f5;
+      border-radius: 4px;
+      font-size: 14px;
+    }
+
+    .status-info strong {
+      color: #666;
+    }
+
+    button {
+      padding: 10px 20px;
+      margin: 5px;
+      font-size: 16px;
+      cursor: pointer;
+      border: 1px solid #333;
+      background: #4CAF50;
+      color: white;
+      border-radius: 4px;
+    }
+
+    button:hover {
+      background: #45a049;
+    }
+
+    button:disabled {
+      background: #cccccc;
+      cursor: not-allowed;
+    }
+
+    .stop-button {
+      background: #f44336;
+    }
+
+    .stop-button:hover {
+      background: #da190b;
+    }
+
+    #errorMessage {
+      border: 1px solid #f00;
+      background-color: #ffe6e6;
+      color: #d00;
+      padding: 10px;
+      margin: 10px 0;
+      display: none;
+    }
+
+    #status {
+      padding: 10px;
+      margin: 10px 0;
+      background: #e7f3ff;
+      border: 1px solid #2196F3;
+      display: none;
+    }
+
+    #status.success {
+      background: #e8f5e9;
+      border-color: #4CAF50;
+      color: #2e7d32;
+    }
+
+    #status.error {
+      background: #ffebee;
+      border-color: #f44336;
+      color: #c62828;
+    }
+  </style>
+</head>
+
+<body>
+  <h1>WebRTC Screen Share Publisher</h1>
+  <p>Share your screen and stream it to RTMP server via WebRTC</p>
+
+  <video id="preview" autoplay muted></video>
+
+  <div id="input">
+    <label>Server IP Address:</label>
+    <input id="inputIp" type="text" value="127.0.0.1" placeholder="Server IP address">
+
+    <label>Server Port:</label>
+    <input id="inputPort" type="text" value="8000" placeholder="Server port">
+
+    <label>RTMP URL (where to push the stream):</label>
+    <input id="rtmpUrl" type="text" value="rtmp://127.0.0.1:1935/live/screen" placeholder="rtmp://server:port/app/stream">
+  </div>
+
+  <div id="errorMessage"></div>
+  <div id="status"></div>
+
+  <div id="controls">
+    <!-- 屏幕共享控制区域 -->
+    <div class="control-section">
+      <h3>屏幕共享控制</h3>
+      <button id="startScreenShare">开始屏幕共享</button>
+      <button id="stopScreenShare" class="stop-button" disabled>停止屏幕共享</button>
+      <div class="status-info">
+        <strong>状态：</strong><span id="screenShareStatus">⏸️ 未开始</span>
+      </div>
+    </div>
+
+    <!-- 推流控制区域 -->
+    <div class="control-section">
+      <h3>推流控制</h3>
+      <button id="startPublish" disabled>开始推流</button>
+      <button id="stopPublish" class="stop-button" disabled>停止推流</button>
+      <div class="status-info">
+        <strong>状态：</strong><span id="publishStatus">⏸️ 未推流</span>
+      </div>
+      <div class="status-info" id="pusherIdInfo" style="display: none;">
+        <strong>Pusher ID：</strong><span id="pusherIdValue"></span>
+      </div>
+    </div>
+
+    <!-- 录制控制区域 -->
+    <div class="control-section">
+      <h3>录制控制</h3>
+      <button id="startRecord" disabled>开始录制</button>
+      <button id="stopRecord" class="stop-button" disabled>停止录制</button>
+      <div class="status-info">
+        <strong>状态：</strong><span id="recordStatus">⏸️ 未录制</span>
+      </div>
+      <div class="status-info" id="recordFilePathInfo" style="display: none;">
+        <strong>录制文件：</strong><span id="recordFilePathValue"></span>
+      </div>
+    </div>
+
+    <a href="home.html" style="margin-top: 10px; display: inline-block; color: #2196F3; text-decoration: none; padding: 8px 16px; border: 1px solid #2196F3; border-radius: 4px;">
+      ← 返回首页
+    </a>
+  </div>
+
+  <script src="js/adapter.js"></script>
+  <script src="js/client.js"></script>
+  <script src="js/publisher.js"></script>
+  <script>
+    const preview = document.getElementById('preview');
+    const startScreenShare = document.getElementById('startScreenShare');
+    const stopScreenShare = document.getElementById('stopScreenShare');
+    const startPublish = document.getElementById('startPublish');
+    const stopPublish = document.getElementById('stopPublish');
+    const inputIp = document.getElementById('inputIp');
+    const inputPort = document.getElementById('inputPort');
+    const rtmpUrl = document.getElementById('rtmpUrl');
+    const errorMessage = document.getElementById('errorMessage');
+    const status = document.getElementById('status');
+    const screenShareStatus = document.getElementById('screenShareStatus');
+    const publishStatus = document.getElementById('publishStatus');
+    const pusherIdInfo = document.getElementById('pusherIdInfo');
+    const pusherIdValue = document.getElementById('pusherIdValue');
+    const startRecord = document.getElementById('startRecord');
+    const stopRecord = document.getElementById('stopRecord');
+    const recordStatus = document.getElementById('recordStatus');
+    const recordFilePathInfo = document.getElementById('recordFilePathInfo');
+    const recordFilePathValue = document.getElementById('recordFilePathValue');
+
+    // 状态管理
+    let screenShareState = 'idle';  // idle, sharing, error
+    let publishState = 'idle';      // idle, publishing, error
+    let recordState = 'idle';       // idle, recording, error
+    let publisher = null;
+    let localStream = null;
+    let currentPusherId = null;
+
+    function showError(response) {
+      let errorText = 'Error';
+      if (response.message) {
+        errorText = response.message;
+        if (response.detail) {
+          errorText += ': ' + response.detail;
+        }
+        if (response.code !== undefined) {
+          errorText = '[' + response.code + '] ' + errorText;
+        }
+      } else if (response.error) {
+        errorText = 'Unknown error occurred';
+      }
+      errorMessage.textContent = errorText;
+      errorMessage.style.display = 'block';
+      status.style.display = 'none';
+      console.error('Frontend error:', response);
+    }
+
+    function hideError() {
+      errorMessage.style.display = 'none';
+      errorMessage.textContent = '';
+    }
+
+    function showStatus(message, type = 'info') {
+      status.textContent = message;
+      status.className = type;
+      status.style.display = 'block';
+      hideError();
+    }
+
+    function hideStatus() {
+      status.style.display = 'none';
+    }
+
+    function updateScreenShareStatus(state) {
+      screenShareState = state;
+      const statusText = {
+        'idle': '⏸️ 未开始',
+        'sharing': '▶️ 屏幕共享中',
+        'error': '❌ 获取失败'
+      };
+      screenShareStatus.textContent = statusText[state] || '未知';
+      
+      // 更新按钮状态
+      startScreenShare.disabled = (state === 'sharing');
+      stopScreenShare.disabled = (state !== 'sharing');
+      
+      // 更新推流按钮状态（推流需要屏幕共享）
+      startPublish.disabled = (state !== 'sharing' || publishState === 'publishing');
+    }
+
+    function updatePublishStatus(state, pusherId = null) {
+      publishState = state;
+      const statusText = {
+        'idle': '⏸️ 未推流',
+        'publishing': '▶️ 推流中',
+        'error': '❌ 推流失败'
+      };
+      publishStatus.textContent = statusText[state] || '未知';
+      
+      // 更新按钮状态
+      startPublish.disabled = (state === 'publishing' || screenShareState !== 'sharing');
+      stopPublish.disabled = (state !== 'publishing');
+      
+      // 显示/隐藏 Pusher ID
+      if (pusherId) {
+        currentPusherId = pusherId;
+        pusherIdValue.textContent = pusherId;
+        pusherIdInfo.style.display = 'block';
+        // 推流成功后，可以开始录制
+        startRecord.disabled = false;
+      } else {
+        currentPusherId = null;
+        pusherIdInfo.style.display = 'none';
+        // 停止推流后，禁用录制按钮
+        startRecord.disabled = true;
+        stopRecord.disabled = true;
+        if (recordState === 'recording') {
+          stopRecording();
+        }
+      }
+    }
+
+    function updateRecordStatus(state, filePath = null) {
+      recordState = state;
+      const statusText = {
+        'idle': '⏸️ 未录制',
+        'recording': '🔴 录制中',
+        'error': '❌ 录制失败'
+      };
+      recordStatus.textContent = statusText[state] || '未知';
+      
+      // 更新按钮状态
+      startRecord.disabled = (state === 'recording' || publishState !== 'publishing');
+      stopRecord.disabled = (state !== 'recording');
+      
+      // 显示/隐藏录制文件路径
+      if (filePath) {
+        recordFilePathValue.textContent = filePath;
+        recordFilePathInfo.style.display = 'block';
+      } else {
+        recordFilePathInfo.style.display = 'none';
+      }
+    }
+
+    // 事件监听
+    startScreenShare.addEventListener('click', startScreenSharing);
+    stopScreenShare.addEventListener('click', stopScreenSharing);
+    startPublish.addEventListener('click', startPublishing);
+    stopPublish.addEventListener('click', stopPublishing);
+    startRecord.addEventListener('click', startRecording);
+    stopRecord.addEventListener('click', stopRecording);
+
+    // 屏幕共享控制
+    async function startScreenSharing() {
+      hideError();
+      hideStatus();
+      showStatus('正在请求屏幕共享权限...', 'info');
+      updateScreenShareStatus('idle');
+
+      try {
+        // 获取屏幕共享流
+        localStream = await navigator.mediaDevices.getDisplayMedia({
+          video: {
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+            frameRate: { ideal: 30 }
+          },
+          audio: true  // 同时捕获系统音频（如果支持）
+        });
+
+        console.log('Screen share stream obtained:', localStream);
+        console.log('Tracks:', localStream.getTracks());
+
+        // 显示预览
+        preview.srcObject = localStream;
+        showStatus('屏幕共享已开始，可以开始推流', 'success');
+        updateScreenShareStatus('sharing');
+
+        // 监听停止事件（用户点击停止共享）
+        localStream.getVideoTracks()[0].addEventListener('ended', () => {
+          console.log('Screen share ended by user');
+          stopScreenSharing();
+        });
+        
+      } catch (error) {
+        console.error('Failed to start screen share:', error);
+        showError({ 
+          message: '屏幕共享启动失败', 
+          detail: error.message || error.toString() 
+        });
+        updateScreenShareStatus('error');
+        if (localStream) {
+          localStream.getTracks().forEach(track => track.stop());
+          localStream = null;
+        }
+        preview.srcObject = null;
+      }
+    }
+
+    function stopScreenSharing() {
+      console.log('Stop screen sharing');
+      hideError();
+      hideStatus();
+      
+      // 如果正在推流，先停止推流
+      if (publishState === 'publishing') {
+        stopPublishing();
+      }
+
+      if (localStream) {
+        console.log('Stopping local stream tracks');
+        localStream.getTracks().forEach(track => {
+          track.stop();
+          console.log('Track stopped:', track.kind, track.id);
+        });
+        localStream = null;
+      }
+
+      preview.srcObject = null;
+      updateScreenShareStatus('idle');
+      showStatus('屏幕共享已停止', 'info');
+    }
+
+    // 推流控制
+    async function startPublishing() {
+      if (rtmpUrl.value === '') {
+        showError({ message: '请输入 RTMP URL' });
+        return;
+      }
+
+      if (!localStream) {
+        showError({ message: '请先开始屏幕共享' });
+        return;
+      }
+
+      hideError();
+      hideStatus();
+      showStatus('正在连接服务器并开始推流...', 'info');
+
+      try {
+        // 创建发布客户端
+        publisher = new WebrtcPublisher(inputIp.value, inputPort.value);
+        
+        publisher.addEventListener('onpublish', (e) => {
+          const pusherId = e.data?.pusherId || 'N/A';
+          showStatus('推流已开始！Pusher ID: ' + pusherId, 'success');
+          updatePublishStatus('publishing', pusherId);
+        });
+
+        publisher.addEventListener('onerror', (e) => {
+          showError(e.data || { message: '推流错误' });
+          updatePublishStatus('error');
+        });
+
+        // 开始发布
+        await publisher.publish(localStream, rtmpUrl.value);
+        
+      } catch (error) {
+        console.error('Failed to start publishing:', error);
+        showError({ 
+          message: '推流启动失败', 
+          detail: error.message || error.toString() 
+        });
+        updatePublishStatus('error');
+        if (publisher) {
+          publisher.close();
+          publisher = null;
+        }
+      }
+    }
+
+    function stopPublishing() {
+      console.log('Stop publishing');
+      hideError();
+      hideStatus();
+      
+      if (publisher) {
+        console.log('Closing publisher connection');
+        publisher.close();
+        publisher = null;
+      }
+
+      updatePublishStatus('idle');
+      showStatus('推流已停止（屏幕共享继续）', 'info');
+    }
+
+    // 录制控制
+    async function startRecording() {
+      if (!currentPusherId) {
+        showError({ message: '请先开始推流' });
+        return;
+      }
+
+      hideError();
+      hideStatus();
+      showStatus('正在开始录制...', 'info');
+
+      try {
+        const addr = `http://${inputIp.value}:${inputPort.value}/publish/${currentPusherId}/record/start`;
+        const response = await fetch(addr, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            rtmpUrl: rtmpUrl.value,
+            recordPath: ''  // 使用服务器默认路径
+          })
+        });
+
+        const result = await response.json();
+        if (result.error) {
+          showError(result);
+          updateRecordStatus('error');
+        } else {
+          const filePath = result.data?.filePath || '未知';
+          showStatus('录制已开始！文件: ' + filePath, 'success');
+          updateRecordStatus('recording', filePath);
+        }
+      } catch (error) {
+        console.error('Failed to start recording:', error);
+        showError({ 
+          message: '录制启动失败', 
+          detail: error.message || error.toString() 
+        });
+        updateRecordStatus('error');
+      }
+    }
+
+    async function stopRecording() {
+      if (!currentPusherId) {
+        return;
+      }
+
+      hideError();
+      hideStatus();
+      showStatus('正在停止录制...', 'info');
+
+      try {
+        const addr = `http://${inputIp.value}:${inputPort.value}/publish/${currentPusherId}/record/stop`;
+        const response = await fetch(addr, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          }
+        });
+
+        const result = await response.json();
+        if (result.error) {
+          showError(result);
+        } else {
+          showStatus('录制已停止', 'success');
+          updateRecordStatus('idle');
+        }
+      } catch (error) {
+        console.error('Failed to stop recording:', error);
+        showError({ 
+          message: '录制停止失败', 
+          detail: error.message || error.toString() 
+        });
+      }
+    }
+  </script>
+</body>
+
+</html>
+

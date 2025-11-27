@@ -38,8 +38,23 @@ webrtc-server/thirdparty/
 other/
 data/
 docs/
+# IDE and Editor files
+# VSCode
+.vscode/
+*.code-workspace
+
 # Cursor IDE
 .cursor/
 .cursorignore
 .cursorindexingignore
 .cursorrules
+
+# Other IDEs
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# GitHub
+.github/

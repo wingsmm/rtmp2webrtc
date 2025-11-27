@@ -1,8 +1,12 @@
 #include "signaling_session.h"
 
-#include "api_response.h"
-#include "error_code.h"
-#include "media_source_manager.h"
+#include "core/api_response.h"
+#include "core/error_code.h"
+#include "rtmp/rtmp_manager.h"
+#include "recorder/file_recorder.h"
+#include "recorder/file_recorder_manager.h"
+#include "media/composite_observer.h"
+#include "server_config.h"
 #include "nlohmann/json.hpp"
 #include "spdlog/spdlog.h"
 #include "webrtc_transport.h"
@@ -11,6 +15,8 @@
 #include <string>
 #include <chrono>
 #include <sstream>
+#include <map>
+#include <memory>
 
 // Take ownership of the stream
 SignalingSession::SignalingSession(tcp::socket&& socket)
@@ -90,6 +96,7 @@ void SignalingSession::HandleRequest() {
   if (request_.GetMethod() == simple_http::Method::GET) method_str = "GET";
   else if (request_.GetMethod() == simple_http::Method::POST) method_str = "POST";
   else if (request_.GetMethod() == simple_http::Method::DELETE) method_str = "DELETE";
+  else if (request_.GetMethod() == simple_http::Method::OPTIONS) method_str = "OPTIONS";
   
   spdlog::info("Request target: {}", request_.GetTarget());
   spdlog::info("Request method: {}", method_str);
@@ -104,14 +111,35 @@ void SignalingSession::HandleRequest() {
     spdlog::info("Request body: {}", request_.GetBody());
   }
 
+  // Handle CORS preflight (OPTIONS) request
+  if (request_.GetMethod() == simple_http::Method::OPTIONS) {
+    response_ = {};
+    response_.status_code = 200;
+    response_.status_text = "OK";
+    response_.SetHeader("Server", "WebrtcStreamServer/1.0");
+    response_.SetHeader("Access-Control-Allow-Origin", "*");
+    response_.SetHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+    response_.SetHeader("Access-Control-Allow-Headers", "Content-Type");
+    response_.SetHeader("Access-Control-Max-Age", "86400");  // 24 hours
+    response_.SetBody("");
+    
+    std::string response_str = simple_http::Parser::SerializeResponse(response_);
+    asio::async_write(socket_, asio::buffer(response_str),
+        [self = shared_from_this()](asio::error_code ec, std::size_t bytes_transferred) {
+          (void)bytes_transferred;
+          self->OnWrite(ec);
+        });
+    return;
+  }
+
   nlohmann::json response_json;
 
   std::string target = request_.target;
   if (target == "/stats") {
     if (request_.GetMethod() == simple_http::Method::GET) {
-      size_t active_streams = MediaSourceManager::GetInstance().GetActiveStreamCount();
+      size_t active_streams = RtmpManager::GetInstance().GetActivePullerCount();
       size_t active_clients = WebrtcTransportManager::GetInstance().GetActiveClientCount();
-      uint64_t total_packets = MediaSourceManager::GetInstance().GetTotalPacketCount();
+      uint64_t total_packets = RtmpManager::GetInstance().GetTotalPacketCount();
       uint64_t total_rtp_packets = WebrtcTransportManager::GetInstance().GetTotalRtpPacketCount();
       uint64_t average_delay_ms = WebrtcTransportManager::GetInstance().GetAverageDelayMs();
       
@@ -136,7 +164,7 @@ void SignalingSession::HandleRequest() {
           response_json = webrtc_server::CreateErrorResponse(
               webrtc_server::ErrorCode::INVALID_PARAMETER, "Missing streamId or offer");
         } else {
-          auto media_source = MediaSourceManager::GetInstance().Query(json["streamId"]);
+          auto media_source = RtmpManager::GetInstance().QueryPuller(json["streamId"]);
           
           if (media_source) {
             auto webrtc_transport = std::make_shared<WebrtcTransport>(json["streamId"]);
@@ -175,10 +203,209 @@ void SignalingSession::HandleRequest() {
       response_json = webrtc_server::CreateErrorResponse(
           webrtc_server::ErrorCode::METHOD_NOT_ALLOWED);
     }
+  } else if (target == "/publish") {
+    if (request_.GetMethod() == simple_http::Method::POST) {
+      spdlog::info("[W2R_DEBUG] /publish API called");
+      try {
+        nlohmann::json json = nlohmann::json::parse(request_.GetBody());
+        spdlog::info("[W2R_DEBUG] /publish: JSON parsed, has offer: {}, has rtmpUrl: {}", 
+                     json.contains("offer"), json.contains("rtmpUrl"));
+        
+        if (!json.contains("offer") || !json.contains("rtmpUrl")) {
+          spdlog::warn("[W2R_DEBUG] /publish: Missing offer or rtmpUrl");
+          response_json = webrtc_server::CreateErrorResponse(
+              webrtc_server::ErrorCode::INVALID_PARAMETER, "Missing offer or rtmpUrl");
+        } else {
+          std::string rtmp_url = json["rtmpUrl"];
+          std::string offer_sdp = json["offer"];
+          spdlog::info("[W2R_DEBUG] /publish: RTMP URL: {}, Offer SDP length: {}", 
+                       rtmp_url, offer_sdp.length());
+          
+          // 创建 RTMP 推流器
+          auto pusher_id = RtmpManager::GetInstance().AddPusher(rtmp_url);
+          if (!pusher_id) {
+            spdlog::error("[W2R_DEBUG] /publish: Failed to create RTMP pusher for URL: {}", rtmp_url);
+            response_json = webrtc_server::CreateErrorResponse(
+                webrtc_server::ErrorCode::STREAM_ADD_FAILED, "Failed to create RTMP pusher");
+          } else {
+            spdlog::info("[W2R_DEBUG] /publish: RTMP pusher created, pusherId: {}", *pusher_id);
+            // 获取推流器
+            auto pusher = RtmpManager::GetInstance().QueryPusher(*pusher_id);
+            if (!pusher) {
+              spdlog::error("[W2R_DEBUG] /publish: Failed to get RTMP pusher for ID: {}", *pusher_id);
+              response_json = webrtc_server::CreateErrorResponse(
+                  webrtc_server::ErrorCode::STREAM_ADD_FAILED, "Failed to get RTMP pusher");
+            } else {
+              spdlog::info("[W2R_DEBUG] /publish: Creating WebrtcTransport, pusherId: {}", *pusher_id);
+              // 创建 WebRTC 传输（作为接收端）
+              auto webrtc_transport = std::make_shared<WebrtcTransport>(*pusher_id);
+              spdlog::info("[W2R_DEBUG] /publish: Calling SetOffer");
+              if (webrtc_transport->SetOffer(json["offer"]) && webrtc_transport->Start()) {
+                spdlog::info("[W2R_DEBUG] /publish: SetOffer and Start successful, registering observer");
+                
+                // 创建复合观察者，支持 RTMP 推流和可选的文件录制
+                auto composite_observer = std::make_shared<CompositeObserver>(pusher.get());
+                webrtc_transport->RegisterRtpReceiverObserver(composite_observer.get());
+                
+                // 保存 composite_observer 的 shared_ptr 到 FileRecorderManager，确保生命周期
+                // 使用 void* 避免循环依赖
+                FileRecorderManager::GetInstance().SetCompositeObserver(*pusher_id, 
+                  std::static_pointer_cast<void>(composite_observer));
+                
+                // 如果启用自动录制（配置项），则自动开始录制
+                if (ServerConfig::GetInstance().GetEnableFileRecording()) {
+                  std::string record_path = ServerConfig::GetInstance().GetRecordFilePath();
+                  if (FileRecorderManager::GetInstance().StartRecording(*pusher_id, rtmp_url, record_path)) {
+                    auto recorder = FileRecorderManager::GetInstance().Query(*pusher_id);
+                    if (recorder) {
+                      composite_observer->SetRecorder(recorder.get());
+                    }
+                  }
+                }
+                spdlog::info("[W2R_DEBUG] /publish: Creating answer SDP");
+                auto sdp = webrtc_transport->CreateAnswer();
+                if (!sdp.empty()) {
+                  spdlog::info("[W2R_DEBUG] /publish: Answer SDP created, length: {}", sdp.length());
+                  WebrtcTransportManager::GetInstance().Add(webrtc_transport);
+                  response_json = webrtc_server::CreateSuccessResponse({
+                    {"answer", sdp},
+                    {"pusherId", *pusher_id}
+                  });
+                  spdlog::info("[W2R_DEBUG] /publish: WebRTC publish request successful, pusherId: {}, rtmpUrl: {}", 
+                               *pusher_id, rtmp_url);
+                } else {
+                  spdlog::error("[W2R_DEBUG] /publish: Failed to create answer SDP");
+                  // 如果创建 answer 失败，清理推流器
+                  RtmpManager::GetInstance().RemovePusher(*pusher_id);
+                  response_json = webrtc_server::CreateErrorResponse(
+                      webrtc_server::ErrorCode::WEBRTC_ANSWER_FAILED);
+                }
+              } else {
+                spdlog::error("[W2R_DEBUG] /publish: WebrtcTransport SetOffer or Start failed");
+                // 如果启动失败，清理推流器
+                RtmpManager::GetInstance().RemovePusher(*pusher_id);
+                response_json = webrtc_server::CreateErrorResponse(
+                    webrtc_server::ErrorCode::WEBRTC_START_FAILED);
+              }
+            }
+          }
+        }
+      } catch (const nlohmann::json::exception& e) {
+        spdlog::error("Failed to parse JSON: {}", e.what());
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::JSON_PARSE_ERROR, e.what());
+      } catch (const std::exception& e) {
+        spdlog::error("Unexpected error: {}", e.what());
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::INTERNAL_ERROR, e.what());
+      }
+    } else {
+      response_json = webrtc_server::CreateErrorResponse(
+          webrtc_server::ErrorCode::METHOD_NOT_ALLOWED);
+    }
+  } else if (target.find("/publish/") == 0 && target.find("/record/start") != std::string::npos) {
+    // /publish/{pusherId}/record/start
+    if (request_.GetMethod() == simple_http::Method::POST) {
+      try {
+        // 提取 pusherId
+        size_t pusher_id_start = strlen("/publish/");
+        size_t pusher_id_end = target.find("/record/start");
+        if (pusher_id_end == std::string::npos || pusher_id_start >= pusher_id_end) {
+          response_json = webrtc_server::CreateErrorResponse(
+              webrtc_server::ErrorCode::INVALID_PARAMETER, "Invalid pusherId in path");
+        } else {
+          std::string pusher_id = target.substr(pusher_id_start, pusher_id_end - pusher_id_start);
+          
+          // 获取 RTMP URL 和录制路径
+          nlohmann::json req_json = nlohmann::json::parse(request_.GetBody());
+          std::string rtmp_url = req_json.contains("rtmpUrl") ? req_json["rtmpUrl"].get<std::string>() : "";
+          std::string record_path = req_json.contains("recordPath") 
+              ? req_json["recordPath"].get<std::string>() 
+              : ServerConfig::GetInstance().GetRecordFilePath();
+          
+          // 如果没有提供 rtmpUrl，从 pusher 获取
+          if (rtmp_url.empty()) {
+            auto pusher = RtmpManager::GetInstance().QueryPusher(pusher_id);
+            if (pusher) {
+              rtmp_url = pusher->Url();
+            }
+          }
+          
+          if (FileRecorderManager::GetInstance().StartRecording(pusher_id, rtmp_url, record_path)) {
+            // 更新 CompositeObserver 的 recorder
+            auto recorder = FileRecorderManager::GetInstance().Query(pusher_id);
+            auto observer = FileRecorderManager::GetInstance().GetCompositeObserver(pusher_id);
+            if (recorder && observer) {
+              // 将 void* 转换为 CompositeObserver
+              std::shared_ptr<CompositeObserver> composite = std::static_pointer_cast<CompositeObserver>(observer);
+              if (composite) {
+                composite->SetRecorder(recorder.get());
+              }
+            }
+            
+            response_json = webrtc_server::CreateSuccessResponse({
+              {"message", "Recording started"},
+              {"pusherId", pusher_id},
+              {"filePath", recorder ? recorder->FilePath() : ""}
+            });
+          } else {
+            response_json = webrtc_server::CreateErrorResponse(
+                webrtc_server::ErrorCode::INTERNAL_ERROR, "Failed to start recording");
+          }
+        }
+      } catch (const nlohmann::json::exception& e) {
+        spdlog::error("Failed to parse JSON: {}", e.what());
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::JSON_PARSE_ERROR, e.what());
+      } catch (const std::exception& e) {
+        spdlog::error("Unexpected error: {}", e.what());
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::INTERNAL_ERROR, e.what());
+      }
+    } else {
+      response_json = webrtc_server::CreateErrorResponse(
+          webrtc_server::ErrorCode::METHOD_NOT_ALLOWED);
+    }
+  } else if (target.find("/publish/") == 0 && target.find("/record/stop") != std::string::npos) {
+    // /publish/{pusherId}/record/stop
+    if (request_.GetMethod() == simple_http::Method::POST) {
+      // 提取 pusherId
+      size_t pusher_id_start = strlen("/publish/");
+      size_t pusher_id_end = target.find("/record/stop");
+      if (pusher_id_end == std::string::npos || pusher_id_start >= pusher_id_end) {
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::INVALID_PARAMETER, "Invalid pusherId in path");
+      } else {
+        std::string pusher_id = target.substr(pusher_id_start, pusher_id_end - pusher_id_start);
+        
+        if (FileRecorderManager::GetInstance().StopRecording(pusher_id)) {
+          // 更新 CompositeObserver 的 recorder（设置为 nullptr）
+          auto observer = FileRecorderManager::GetInstance().GetCompositeObserver(pusher_id);
+          if (observer) {
+            // 将 void* 转换为 CompositeObserver
+            std::shared_ptr<CompositeObserver> composite = std::static_pointer_cast<CompositeObserver>(observer);
+            if (composite) {
+              composite->SetRecorder(nullptr);
+            }
+          }
+          
+          response_json = webrtc_server::CreateSuccessResponse({
+            {"message", "Recording stopped"},
+            {"pusherId", pusher_id}
+          });
+        } else {
+          response_json = webrtc_server::CreateErrorResponse(
+              webrtc_server::ErrorCode::INTERNAL_ERROR, "Failed to stop recording or not recording");
+        }
+      }
+    } else {
+      response_json = webrtc_server::CreateErrorResponse(
+          webrtc_server::ErrorCode::METHOD_NOT_ALLOWED);
+    }
   } else if (request_.TargetStartsWith("/streams")) {
     if (request_.GetMethod() == simple_http::Method::GET) {
       response_json = webrtc_server::CreateSuccessResponse(
-          MediaSourceManager::GetInstance().List());
+          RtmpManager::GetInstance().ListPullers());
     } else if (request_.GetMethod() == simple_http::Method::POST) {
       try {
         nlohmann::json req_json = nlohmann::json::parse(request_.GetBody());
@@ -188,7 +415,7 @@ void SignalingSession::HandleRequest() {
               webrtc_server::ErrorCode::INVALID_PARAMETER, "Missing url parameter");
         } else {
           std::string url = req_json["url"];
-          auto result = MediaSourceManager::GetInstance().Add(url);
+          auto result = RtmpManager::GetInstance().AddPuller(url);
           if (result) {
             response_json = webrtc_server::CreateSuccessResponse({{"id", *result}});
           } else {
@@ -212,7 +439,7 @@ void SignalingSession::HandleRequest() {
             webrtc_server::ErrorCode::INVALID_PARAMETER, "Missing stream ID in path");
       } else {
         auto id = target.substr(pos + strlen("/streams/"));
-        MediaSourceManager::GetInstance().Remove(id);
+        RtmpManager::GetInstance().RemovePuller(id);
         response_json = webrtc_server::CreateSuccessResponse();
       }
     } else {
@@ -229,6 +456,8 @@ void SignalingSession::HandleRequest() {
   response_.SetHeader("Server", "WebrtcStreamServer/1.0");
   response_.SetHeader("Content-Type", "application/json");
   response_.SetHeader("Access-Control-Allow-Origin", "*");
+  response_.SetHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+  response_.SetHeader("Access-Control-Allow-Headers", "Content-Type");
   response_.SetBody(response_json.dump());
   
   if (!request_.KeepAlive()) {

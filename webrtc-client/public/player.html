@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <title>拉流播放 - WebrtcStreamServer</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 20px;
+    }
+
+    video {
+      border: 1px solid #000;
+      width: 100%;
+      max-width: 800px;
+      height: auto;
+      background: #000;
+    }
+
+    #input {
+      border: 1px solid #ccc;
+      padding: 15px;
+      margin: 10px 0;
+      background: #f9f9f9;
+      border-radius: 4px;
+    }
+
+    #input label {
+      display: block;
+      margin: 10px 0 5px 0;
+      font-weight: bold;
+    }
+
+    #input input {
+      width: 100%;
+      max-width: 500px;
+      padding: 8px;
+      margin-bottom: 10px;
+      box-sizing: border-box;
+    }
+
+    #controls {
+      border: 1px solid #ccc;
+      padding: 15px;
+      margin: 10px 0;
+      background: #f9f9f9;
+      border-radius: 4px;
+    }
+
+    button {
+      padding: 10px 20px;
+      margin: 5px;
+      font-size: 16px;
+      cursor: pointer;
+      border: 1px solid #333;
+      background: #4CAF50;
+      color: white;
+      border-radius: 4px;
+    }
+
+    button:hover {
+      background: #45a049;
+    }
+
+    button:disabled {
+      background: #cccccc;
+      cursor: not-allowed;
+    }
+
+    .stop-button {
+      background: #f44336;
+    }
+
+    .stop-button:hover {
+      background: #da190b;
+    }
+
+    #errorMessage {
+      border: 1px solid #f00;
+      background-color: #ffe6e6;
+      color: #d00;
+      padding: 10px;
+      margin: 10px 0;
+      display: none;
+      border-radius: 4px;
+    }
+
+    .back-link {
+      margin-top: 10px;
+      display: inline-block;
+      color: #2196F3;
+      text-decoration: none;
+      padding: 8px 16px;
+      border: 1px solid #2196F3;
+      border-radius: 4px;
+      transition: background 0.2s;
+    }
+
+    .back-link:hover {
+      background: #e3f2fd;
+    }
+  </style>
+</head>
+
+<body>
+  <h1>拉流播放</h1>
+  <p>播放 RTMP 流到 WebRTC</p>
+
+  <video id="player" autoplay muted controls></video>
+  <div id="input">
+    <label>服务器 IP 地址:</label>
+    <input id="inputIp" type="text" value="127.0.0.1" placeholder="Server IP address">
+    
+    <label>服务器端口:</label>
+    <input id="inputPort" type="text" value="8000" placeholder="Server port">
+    
+    <label>RTMP 流地址:</label>
+    <input id="streamAddress" type="text" value="rtmp://127.0.0.1:1935/live/test" placeholder="RTMP stream URL">
+  </div>
+  <div id="errorMessage"></div>
+  <div id="controls">
+    <button id="startPlay">开始播放</button>
+    <button id="stopPlay" class="stop-button" disabled>停止播放</button>
+    <br />
+    <a href="home.html" class="back-link">← 返回首页</a>
+  </div>
+</body>
+<script src="js/adapter.js"></script>
+<script src="js/client.js"></script>
+<script>
+  var player = document.getElementById('player');
+  var startPlay = document.getElementById('startPlay');
+  var stopPlay = document.getElementById('stopPlay');
+  var inputIp = document.getElementById('inputIp');
+  var inputPort = document.getElementById('inputPort');
+  var streamAddress = document.getElementById('streamAddress');
+  var errorMessage = document.getElementById('errorMessage');
+
+  function showError(response) {
+    var errorText = 'Error';
+    if (response.message) {
+      errorText = response.message;
+      if (response.detail) {
+        errorText += ': ' + response.detail;
+      }
+      if (response.code !== undefined) {
+        errorText = '[' + response.code + '] ' + errorText;
+      }
+    } else if (response.error) {
+      errorText = 'Unknown error occurred';
+    }
+    errorMessage.textContent = errorText;
+    errorMessage.style.display = 'block';
+    console.error('Frontend error:', response);
+  }
+
+  function hideError() {
+    errorMessage.style.display = 'none';
+    errorMessage.textContent = '';
+  }
+
+  startPlay.addEventListener('click', start);
+  stopPlay.addEventListener('click', stop);
+
+  startPlay.disabled = false;
+  stopPlay.disabled = true;
+
+  var client;
+  async function start() {
+    if (streamAddress.value == '') {
+      showError({ message: '请输入流地址' });
+      return;
+    }
+
+    hideError();
+    console.log('Frontend: Start button clicked, stream URL:', streamAddress.value);
+    
+    var addStreamAddr = "http://" + inputIp.value + ":" + inputPort.value + "/streams";
+    var req = new XMLHttpRequest();
+    req.open("POST", addStreamAddr, false);
+    var req_body = { url: streamAddress.value };
+    req.send(JSON.stringify(req_body));
+    
+    var response;
+    try {
+      response = JSON.parse(req.responseText);
+    } catch (e) {
+      showError({ message: '解析服务器响应失败', detail: e.message });
+      return;
+    }
+    
+    if (response.error) {
+      showError(response);
+      return;
+    }
+    
+    var streamId = response.data ? response.data.id : response.id;
+    console.log('Frontend: Stream added successfully, streamId:', streamId);
+
+    startPlay.disabled = true;
+    stopPlay.disabled = false;
+    console.log('Frontend: Starting WebRTC connection, streamId:', streamId);
+
+    client = new WebrtcStreamClient(inputIp.value, inputPort.value);
+    client.addEventListener("onaddstream", (e) => {
+      hideError();
+      console.log("Frontend: onaddstream event received, setting video srcObject");
+      const stream = e.data;
+      if (stream && typeof stream.getTracks === 'function') {
+        console.log("Frontend: stream tracks:", stream.getTracks());
+        stream.getTracks().forEach((track, index) => {
+          console.log(`Frontend: track[${index}]: kind=${track.kind}, id=${track.id}, enabled=${track.enabled}, readyState=${track.readyState}`);
+        });
+        player.srcObject = stream;
+      } else {
+        console.error("Frontend: invalid stream object:", stream);
+        return;
+      }
+      console.log("Frontend: video srcObject set, readyState:", player.readyState);
+      
+      // 监听视频元素状态
+      player.onloadedmetadata = () => {
+        console.log("Frontend: video metadata loaded");
+      };
+      player.oncanplay = () => {
+        console.log("Frontend: video can play");
+      };
+      player.onplay = () => {
+        console.log("Frontend: video started playing");
+      };
+      player.onerror = (e) => {
+        console.error("Frontend: video error:", e);
+      };
+    });
+    client.addEventListener("onerror", (e) => {
+      showError(e.data || { message: 'WebRTC 连接错误' });
+    });
+    
+    try {
+      await client.connect(streamId);
+    } catch (error) {
+      showError({ message: 'WebRTC 连接失败', detail: error.message || error });
+    }
+  }
+
+  function stop() {
+    console.log('Frontend: Stop button clicked');
+    hideError();
+    startPlay.disabled = false;
+    stopPlay.disabled = true;
+    if (client) {
+      console.log('Frontend: Closing WebRTC connection');
+      client.close();
+      client = null;
+      console.log('Frontend: WebRTC connection closed');
+    }
+    player.srcObject = null;
+    player.load();
+    console.log('Frontend: Video player stopped');
+  }
+</script>
+
+</html>
+

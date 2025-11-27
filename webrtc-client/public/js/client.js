@@ -153,8 +153,19 @@ class WebrtcStreamClient extends EventDispatcher {
       }
 
       xhr.open(methodType, url, true);
+      
+      // 设置 Content-Type 头（发送 JSON 数据时必需）
       if (body !== undefined) {
-        console.log(JSON.stringify(body));
+        xhr.setRequestHeader('Content-Type', 'application/json');
+      }
+      
+      // 添加错误处理
+      xhr.onerror = function () {
+        reject(new Error('Network error'));
+      };
+      
+      if (body !== undefined) {
+        console.log('[W2R_DEBUG] WebRTC Client: Sending request:', JSON.stringify(body, null, 2));
         xhr.send(JSON.stringify(body));
       } else {
         xhr.send();

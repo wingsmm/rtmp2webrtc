@@ -14,6 +14,7 @@ enum class Method {
   GET,
   POST,
   DELETE,
+  OPTIONS,
   UNKNOWN
 };
 
@@ -80,6 +81,7 @@ class Parser {
     if (method_str == "GET") req.method = Method::GET;
     else if (method_str == "POST") req.method = Method::POST;
     else if (method_str == "DELETE") req.method = Method::DELETE;
+    else if (method_str == "OPTIONS") req.method = Method::OPTIONS;
     else req.method = Method::UNKNOWN;
 
     req.target = target;

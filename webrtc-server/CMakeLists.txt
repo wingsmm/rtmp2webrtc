@@ -27,6 +27,9 @@ include_directories(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/rtp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/srtp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/media
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/rtmp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/transcoder
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/recorder
   ${CMAKE_CURRENT_SOURCE_DIR}/src/transport
   ${CMAKE_CURRENT_SOURCE_DIR}/src/signaling
   ${CMAKE_CURRENT_SOURCE_DIR}/src/config
@@ -50,6 +53,9 @@ file(GLOB SRC_LIST
   ${CMAKE_CURRENT_SOURCE_DIR}/src/rtp/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/srtp/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/media/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/rtmp/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/transcoder/*.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/recorder/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/transport/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/signaling/*.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/config/*.cpp
@@ -87,6 +93,7 @@ set(OTHER_THIRDPARTY_LIBS
 
 # 系统库（通过系统包管理器安装，或使用本地编译版本）
 # - ssl: OpenSSL 库（版本: 1.1.1j，本地编译）
+# - rtmp: librtmp 库（用于 RTMP 协议处理）
 # - crypto: OpenSSL 加密库（版本: 1.1.1j，本地编译）
 # - opus: Opus 音频编解码库（版本: 1.3.1，本地编译）
 # - bz2: bzip2 压缩库（系统库）
@@ -98,6 +105,7 @@ set(SYSTEM_LIBS
   ssl
   crypto
   opus
+  rtmp
   bz2
   lzma
   z

@@ -4,7 +4,7 @@
 #include <type_traits>
 #include <vector>
 
-#include "media_packet.h"
+#include "media/media_packet.h"
 
 constexpr uint32_t kMaxRtpPayloadSize = 1200;
 constexpr uint32_t kRtpHeaderFixedSize = 12;
@@ -58,6 +58,9 @@ class RtpPacket {
         data_{data},
         size_{size} {}
 
+  // 检查是否为 RTP 包（检查版本号，前 2 位为 10，即 0x80-0xBF）
+  static bool IsRtp(const uint8_t* data, size_t len);
+
   uint32_t GetSsrc() const {
     return ssrc_;
   }
@@ -80,6 +83,15 @@ class RtpPacket {
 
   uint8_t* Data() const {
     return data_;
+  }
+
+  uint8_t GetPayloadType() const {
+    // RTP header 格式：
+    // Byte 0: V(2) + P(1) + X(1) + CC(4)
+    // Byte 1: M(1) + PT(7)  <- payload_type 在这里
+    // payload_type 始终在 RTP header 的第二个字节，与 header_offset_ 无关
+    if (size_ < 2) return 0;
+    return (data_[1] >> 1) & 0x7F;
   }
 
  private:

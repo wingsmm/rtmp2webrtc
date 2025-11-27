@@ -1,17 +1,24 @@
 #include <sys/resource.h>
+#include <unistd.h>
+#include <limits.h>
+#include <filesystem>
+#include <cstring>
 
 #include <algorithm>
 #include <iostream>
 #include <vector>
+#include <memory>
 
 #include <asio.hpp>
 #include "dtls_context.h"
 #include "hmac_sha1.h"
 #include "media_packet_pool.h"
-#include "media_source_manager.h"
+#include "rtmp/rtmp_manager.h"
 #include "server_config.h"
 #include "signaling_server.h"
 #include "spdlog/spdlog.h"
+#include "spdlog/sinks/basic_file_sink.h"
+#include "spdlog/sinks/stdout_color_sinks.h"
 #include "srtp_session.h"
 #include "webrtc_transport_manager.h"
 
@@ -42,7 +49,55 @@ int main(int argc, char* argv[]) {
     return EXIT_FAILURE;
   }
 
-  spdlog::set_level(StringToLogLevel(ServerConfig::GetInstance().GetLogLevel()));
+  // 【日志配置】设置日志输出到文件和控制台
+  // 获取可执行文件路径
+  std::filesystem::path exe_dir;
+  char exe_path[PATH_MAX];
+  ssize_t len = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
+  if (len != -1) {
+    exe_path[len] = '\0';
+    exe_dir = std::filesystem::path(exe_path).parent_path();
+  } else {
+    // 如果 readlink 失败，尝试使用 argv[0] 并转换为绝对路径
+    try {
+      std::filesystem::path argv0_path(argv[0]);
+      if (argv0_path.is_absolute()) {
+        exe_dir = argv0_path.parent_path();
+      } else {
+        // 相对路径，转换为绝对路径
+        exe_dir = std::filesystem::absolute(argv0_path).parent_path();
+      }
+    } catch (...) {
+      // 如果都失败，使用当前工作目录
+      exe_dir = std::filesystem::current_path();
+    }
+  }
+  
+  std::string log_file = (exe_dir / "rtc_server.log").string();
+  
+  // 创建文件 sink（truncate 模式，启动时清空文件）
+  auto file_sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(log_file, true);
+  file_sink->set_level(spdlog::level::trace);
+  
+  // 创建控制台 sink（同时输出到终端）
+  auto console_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
+  console_sink->set_level(spdlog::level::info);  // 控制台只显示 info 及以上级别
+  
+  // 创建组合 logger（同时输出到文件和控制台）
+  std::vector<spdlog::sink_ptr> sinks{file_sink, console_sink};
+  auto logger = std::make_shared<spdlog::logger>("multi_sink", sinks.begin(), sinks.end());
+  logger->set_level(StringToLogLevel(ServerConfig::GetInstance().GetLogLevel()));
+  logger->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%l] %v");
+  logger->flush_on(spdlog::level::info);  // info 及以上级别立即刷新（确保日志及时写入文件）
+  
+  // 设置为默认 logger
+  spdlog::set_default_logger(logger);
+  
+  // 启动时立即刷新，确保日志文件创建成功
+  logger->flush();
+  
+  spdlog::info("Log file: {} (truncated on startup)", log_file);
+  logger->flush();  // 确保启动日志立即写入文件
 
   // 从配置中读取 MediaPacketPool 最大池大小并设置
   size_t max_pool_size = ServerConfig::GetInstance().GetMediaPacketPoolMaxSize();
@@ -80,7 +135,8 @@ int main(int argc, char* argv[]) {
       [&](const asio::error_code& error, int signal_number) {
         if (signal_number == SIGINT && !error) {
           ioc.stop();
-          MediaSourceManager::GetInstance().StopAll();
+          RtmpManager::GetInstance().StopAllPullers();
+          RtmpManager::GetInstance().StopAllPushers();
           WebrtcTransportManager::GetInstance().Stop();
         }
       });

@@ -3,12 +3,14 @@
 #include "sdptransform/json.hpp"
 #include "sdptransform/sdptransform.hpp"
 #include "dtls_context.h"
-#include "media_source_manager.h"
+#include "rtmp/rtmp_manager.h"
 #include "webrtc_transport_manager.h"
 #include "server_config.h"
 #include "stun_message.h"
 #include "shared_udp_socket.h"
 #include "utils.h"
+#include "byte_buffer.h"
+#include "rtp_packet.h"
 
 // 全局变量：控制日志打印频率
 static const int kLogVideoPacketInterval = 300;   // 视频包打印间隔
@@ -16,7 +18,12 @@ static const int kLogAudioPacketInterval = 1000;  // 音频包打印间隔
 static const int kLogRtpPacketInterval = 1000;    // RTP包打印间隔
 
 WebrtcTransport::WebrtcTransport(const std::string& stream_id)
-    : connection_established_(false), stream_id_{stream_id}, use_shared_socket_(false) {}
+    : connection_established_(false), stream_id_{stream_id}, use_shared_socket_(false) {
+  int cfg_timeout = ServerConfig::GetInstance().GetKeyframeTimeoutMs();
+  int cfg_cooldown = ServerConfig::GetInstance().GetPliCooldownMs();
+  keyframe_timeout_ms_ = (cfg_timeout > 0) ? cfg_timeout : 2000;
+  pli_cooldown_ms_ = (cfg_cooldown > 0) ? cfg_cooldown : 1000;
+}
 
 void WebrtcTransport::OnMediaPacketGenerated(MediaPacket::Pointer packet) {
   std::unique_lock<std::mutex> lock(latch_mutex_);
@@ -92,18 +99,31 @@ bool WebrtcTransport::Start() {
     SharedUdpSocket::GetInstance().RegisterPendingClient(this);
   }
   
+  // 初始化 Jitter Buffer（用于 RTP 包排序）
+  jitter_buffer_.reset(new JitterBuffer(this));
+  jitter_buffer_timer_.reset(new Timer(message_loop_, this));
+  jitter_buffer_timer_->AsyncWait(100);  // 每 100ms 检查一次
+  
+  // 初始化 RTP 解包器（用于接收端模式）
+  depacketizer_observer_.reset(new RtpDepacketizerObserver(this));
+  h264_depacketizer_.reset(new H264RtpDepacketizer(90000, depacketizer_observer_.get(), message_loop_));
+  // 只在有 Opus payload type 时才初始化 Opus 解包器
+  if (rtp_opus_payload_ != -1) {
+    opus_depacketizer_.reset(new OpusRtpDepacketizer(48000, depacketizer_observer_.get()));
+  }
+  
   // 创建 work_guard 防止 message_loop_.run() 立即退出
   // 在共享 socket 模式下，message_loop 没有 async 操作，需要 work_guard 保持活跃
   work_guard_.reset(new asio::executor_work_guard<asio::io_context::executor_type>(
       message_loop_.get_executor()));
-  
+
   if (work_thread_.get_id() == std::thread::id())
     work_thread_ = std::thread([this] { message_loop_.run(); });
   return true;
 }
 
 WebrtcTransport::~WebrtcTransport() {
-  auto media_source = MediaSourceManager::GetInstance().Query(stream_id_);
+  auto media_source = RtmpManager::GetInstance().QueryPuller(stream_id_);
   if (media_source)
     media_source->DeregisterObserver(this);
   spdlog::debug("Call WebrtcTransport's destructor.");
@@ -139,7 +159,7 @@ void WebrtcTransport::Stop() {
 bool WebrtcTransport::SetOffer(const std::string& offer) {
   auto session = sdptransform::parse(offer);
   if (session.find("media") == session.end()) {
-    spdlog::error("There is no media in offer SDP.");
+    spdlog::error("WebrtcTransport: No media in offer SDP");
     return false;
   }
 
@@ -147,6 +167,7 @@ bool WebrtcTransport::SetOffer(const std::string& offer) {
   rtp_h264_payload_ = -1;
   rtp_h264_rtx_payload_ = -1;
   rtp_opus_payload_ = -1;
+  h264_payload_types_.clear();  // 清空 H.264 payload types 集合
 
   for (int i = 0; i < media.size(); ++i) {
     if (media[i].find("setup") == media[i].end()) {
@@ -191,6 +212,7 @@ bool WebrtcTransport::SetOffer(const std::string& offer) {
       for (auto& rtp_item : audio_rtp) {
         if (rtp_item.at("codec") == "opus") {
           rtp_opus_payload_ = rtp_item.at("payload");
+          spdlog::info("[W2R_DEBUG] WebrtcTransport::SetOffer: Found Opus payload type: {}", rtp_opus_payload_);
         }
       }
     }
@@ -200,12 +222,41 @@ bool WebrtcTransport::SetOffer(const std::string& offer) {
       if (video.find("rtp") == video.end())
         return false;
       auto& video_rtp = video.at("rtp");
+      // ============================================================
+      // 【关键修复】H.264 Payload Type 选择策略
+      // ============================================================
+      // 问题：浏览器在 offer 中提供多个 H.264 payload types（103, 107, 109, 115, 117, 39 等），
+      //      服务器遍历时会覆盖，最终可能选择最后一个，而浏览器实际选择了另一个。
+      // 解决：选择第一个 H.264 payload type（通常是最优先的），确保与浏览器实际使用的匹配。
+      // 参考文档：docs/webrtc2rtmp实现文档.md - 问题解决记录 - 问题 2
+      // ============================================================
+      // 记录所有编码格式，用于调试
+      std::vector<std::pair<std::string, int>> all_codecs;
       for (auto& rtp_item : video_rtp) {
+        std::string codec_name = rtp_item.at("codec");
+        int payload = rtp_item.at("payload");
+        all_codecs.push_back({codec_name, payload});
+        
+        // 【临时方案】接受所有 H.264 payload types，因为浏览器可能无视 Offer SDP 中的配置
+        // 问题：浏览器会无视修改后的 SDP，坚持使用自己选择的 payload type
+        // 解决：服务器接受所有 H.264 payload types，兼容不同的 packetization-mode
         if (rtp_item.at("codec") == "H264") {
-          rtp_h264_payload_ = rtp_item.at("payload");
+          h264_payload_types_.insert(payload);  // 添加所有 H.264 payload types
+          // 选择第一个作为 Answer SDP 中的 payload type
+          if (rtp_h264_payload_ == -1) {
+            rtp_h264_payload_ = payload;
+            spdlog::info("[W2R_DEBUG] WebrtcTransport::SetOffer: Selected H264 payload type for Answer: {}", rtp_h264_payload_);
+          }
         }
       }
+      // 编码格式详细信息改为 debug
+      spdlog::debug("WebrtcTransport: Selected H264 payload type: {}", rtp_h264_payload_);
 
+      // 【问题 5】RTX payload type 识别
+      // 问题：代码只识别了一个 RTX payload type，但实际上可能有多个（每个 H.264 payload type 可能有一个对应的 RTX）
+      // 当前实现：只识别与第一个 H.264 payload type 对应的 RTX
+      // 待改进：收集所有 RTX payload types，支持多个 RTX payload types
+      // 参考：docs/webrtc2rtmp实现文档.md - 问题解决记录 - 问题 5
       if (video.find("fmtp") != video.end()) {
         auto& fmtp = video.at("fmtp");
         std::string h264_rtx_config =
@@ -216,18 +267,79 @@ bool WebrtcTransport::SetOffer(const std::string& offer) {
           }
         }
       }
+      
+      // 从 offer SDP 中提取浏览器的视频 SSRC（用于发送 PLI 请求关键帧）
+      // 参考：docs/webrtc2rtmp实现文档.md - 问题解决记录 - 问题 1
+      if (video.find("ssrcs") != video.end()) {
+        auto& ssrcs = video.at("ssrcs");
+        for (auto& ssrc_item : ssrcs) {
+          if (ssrc_item.find("id") != ssrc_item.end()) {
+            uint32_t ssrc_id = ssrc_item.at("id");
+            // 查找第一个非 RTX 的 SSRC（RTX SSRC 通常在 ssrc-group 中）
+            if (remote_video_ssrc_ == 0) {
+              remote_video_ssrc_ = ssrc_id;
+            }
+          }
+        }
+      }
+      
+      // 如果从 ssrcs 中没有找到，尝试从 ssrc-groups 中获取
+      if (remote_video_ssrc_ == 0 && video.find("ssrcGroups") != video.end()) {
+        auto& ssrc_groups = video.at("ssrcGroups");
+        for (auto& group : ssrc_groups) {
+          if (group.find("ssrcs") != group.end()) {
+            std::string ssrcs_str = group.at("ssrcs");
+            // 解析 SSRC 列表（通常是 "ssrc1 ssrc2" 格式，第一个是主 SSRC）
+            size_t space_pos = ssrcs_str.find(' ');
+            if (space_pos != std::string::npos) {
+              std::string first_ssrc = ssrcs_str.substr(0, space_pos);
+              try {
+                remote_video_ssrc_ = std::stoul(first_ssrc);
+              } catch (...) {
+                // 忽略解析错误
+              }
+            }
+          }
+        }
+      }
     }
   }
 
-  if (rtp_opus_payload_ == -1 || rtp_h264_rtx_payload_ == -1 || rtp_h264_payload_ == -1)
+  // H264 是必需的，Opus 和 H264 RTX 是可选的（屏幕共享可能只有视频）
+  if (rtp_h264_payload_ == -1) {
+    spdlog::error("WebrtcTransport: Missing required H264 payload type");
     return false;
+  }
+  
+  spdlog::info("WebrtcTransport: SDP parsed, H264: {}, Opus: {}, RTX: {}", 
+               rtp_h264_payload_, rtp_opus_payload_, rtp_h264_rtx_payload_);
   return true;
 }
 
 std::string WebrtcTransport::CreateAnswer() {
+  // ============================================================
+  // 【关键修复】SDP Direction 动态设置
+  // ============================================================
+  // 问题：服务器在 publisher 场景中错误地将 direction 设置为 sendonly，
+  //      导致浏览器编码器没有激活，无法发送 RTP 包。
+  // 解决：根据场景动态设置 direction：
+  //      - 如果有 rtp_receiver_observer_：publisher 场景（WebRTC → RTMP），
+  //        服务器接收，direction = recvonly（让浏览器发送）
+  //      - 如果没有 rtp_receiver_observer_：viewer 场景（RTMP → WebRTC），
+  //        服务器发送，direction = sendonly（让浏览器接收）
+  // 参考文档：docs/webrtc2rtmp实现文档.md - 问题解决记录 - 问题 1
+  // ============================================================
+  bool is_publisher = (rtp_receiver_observer_ != nullptr);
+  std::string video_direction = is_publisher ? "recvonly" : "sendonly";
+  std::string audio_direction = is_publisher ? "recvonly" : "sendonly";
+  
+  spdlog::debug("WebrtcTransport: Creating answer, publisher: {}, video: {}, audio: {}", 
+                is_publisher, video_direction, audio_direction);
+  
   const uint32_t video_h264_ssrc = 12345678;
   const uint32_t video_h264_rtx_ssrc = 9527;
   const uint32_t audio_opus_ssrc = 87654321;
+  local_video_ssrc_ = video_h264_ssrc;
 
   nlohmann::json candidate;
   candidate["foundation"] = "4";
@@ -270,7 +382,12 @@ std::string WebrtcTransport::CreateAnswer() {
     answe_jsonr["fingerprint"] = fingerprint;
     nlohmann::json groups;
     groups[0]["type"] = "BUNDLE";
-    groups[0]["mids"] = "0 1";
+    // 根据是否有音频动态设置 mids
+    if (rtp_opus_payload_ != -1) {
+      groups[0]["mids"] = "0 1";
+    } else {
+      groups[0]["mids"] = "0";
+    }
     answe_jsonr["groups"] = groups;
     nlohmann::json msidSemantic;
     msidSemantic["semantic"] = "WMS";
@@ -283,8 +400,15 @@ std::string WebrtcTransport::CreateAnswer() {
     video_media["type"] = "video";
     video_media["port"] = 9;
     video_media["protocol"] = "UDP/TLS/RTP/SAVPF";
-    video_media["payloads"] = std::to_string(rtp_h264_payload_) + " " +
-                              std::to_string(rtp_h264_rtx_payload_);
+    // 【关键修复】Answer SDP 中只包含 H.264 payload type，强制浏览器使用 H.264
+    // 根据是否有 RTX 动态设置 payloads（只包含 H.264，不包含 VP8 等其他编码格式）
+    // 参考：docs/webrtc2rtmp实现文档.md - 问题解决记录 - 问题 2
+    if (rtp_h264_rtx_payload_ != -1) {
+      video_media["payloads"] = std::to_string(rtp_h264_payload_) + " " +
+                                std::to_string(rtp_h264_rtx_payload_);
+    } else {
+      video_media["payloads"] = std::to_string(rtp_h264_payload_);
+    }
     answe_jsonr["media"][0] = video_media;
 
     nlohmann::json video_connection;
@@ -293,7 +417,9 @@ std::string WebrtcTransport::CreateAnswer() {
     answe_jsonr["media"][0]["connection"] = video_connection;
 
     answe_jsonr["media"][0]["mid"] = "0";
-    answe_jsonr["media"][0]["direction"] = "sendonly";
+    // 【关键修复】根据场景设置 direction：publisher 场景为 recvonly，viewer 场景为 sendonly
+    // 参考：docs/webrtc2rtmp实现文档.md - 问题解决记录 - 问题 1
+    answe_jsonr["media"][0]["direction"] = video_direction;
     answe_jsonr["media"][0]["rtcpMux"] = "rtcp-mux";
     answe_jsonr["media"][0]["msid"] = "WebrtcStreamServer VideoTrackId";
 
@@ -309,23 +435,29 @@ std::string WebrtcTransport::CreateAnswer() {
     video_h264_rtp["rate"] = 90000;
     answe_jsonr["media"][0]["rtp"][0] = video_h264_rtp;
 
-    nlohmann::json video_h264_rtx;
-    video_h264_rtx["payload"] = rtp_h264_rtx_payload_;
-    video_h264_rtx["codec"] = "rtx";
-    video_h264_rtx["rate"] = 90000;
-    answe_jsonr["media"][0]["rtp"][1] = video_h264_rtx;
-    nlohmann::json fmtp;
-    fmtp[0]["payload"] = rtp_h264_rtx_payload_;
-    fmtp[0]["config"] = "apt=" + std::to_string(rtp_h264_payload_);
-    answe_jsonr["media"][0]["fmtp"] = fmtp;
+    // 只在有 RTX payload type 时才添加 RTX 配置
+    if (rtp_h264_rtx_payload_ != -1) {
+      nlohmann::json video_h264_rtx;
+      video_h264_rtx["payload"] = rtp_h264_rtx_payload_;
+      video_h264_rtx["codec"] = "rtx";
+      video_h264_rtx["rate"] = 90000;
+      answe_jsonr["media"][0]["rtp"][1] = video_h264_rtx;
+      nlohmann::json fmtp;
+      fmtp[0]["payload"] = rtp_h264_rtx_payload_;
+      fmtp[0]["config"] = "apt=" + std::to_string(rtp_h264_payload_);
+      answe_jsonr["media"][0]["fmtp"] = fmtp;
+    }
 
     answe_jsonr["media"][0]["candidates"] = nlohmann::json::array();
     answe_jsonr["media"][0]["candidates"][0] = candidate;
 
-    nlohmann::json ssrc_groups;
-    ssrc_groups[0]["semantics"] = "FID";
-    ssrc_groups[0]["ssrcs"] = std::to_string(video_h264_ssrc) + " " + std::to_string(video_h264_rtx_ssrc);
-    answe_jsonr["media"][0]["ssrcGroups"] = ssrc_groups;
+    // 只在有 RTX 时才添加 SSRC groups
+    if (rtp_h264_rtx_payload_ != -1) {
+      nlohmann::json ssrc_groups;
+      ssrc_groups[0]["semantics"] = "FID";
+      ssrc_groups[0]["ssrcs"] = std::to_string(video_h264_ssrc) + " " + std::to_string(video_h264_rtx_ssrc);
+      answe_jsonr["media"][0]["ssrcGroups"] = ssrc_groups;
+    }
 
     answe_jsonr["media"][0]["ssrcs"] = nlohmann::json::array();
     nlohmann::json cname_ssrc;
@@ -352,31 +484,35 @@ std::string WebrtcTransport::CreateAnswer() {
     label_ssrc["value"] = "VideoTrackId";
     answe_jsonr["media"][0]["ssrcs"].push_back(label_ssrc);
 
-    nlohmann::json rtx_cname_ssrc;
-    rtx_cname_ssrc["id"] = video_h264_rtx_ssrc;
-    rtx_cname_ssrc["attribute"] = "cname";
-    rtx_cname_ssrc["value"] = "wvod";
-    answe_jsonr["media"][0]["ssrcs"].push_back(rtx_cname_ssrc);
+    // 只在有 RTX 时才添加 RTX SSRC
+    if (rtp_h264_rtx_payload_ != -1) {
+      nlohmann::json rtx_cname_ssrc;
+      rtx_cname_ssrc["id"] = video_h264_rtx_ssrc;
+      rtx_cname_ssrc["attribute"] = "cname";
+      rtx_cname_ssrc["value"] = "wvod";
+      answe_jsonr["media"][0]["ssrcs"].push_back(rtx_cname_ssrc);
 
-    nlohmann::json rtx_msid_ssrc;
-    rtx_msid_ssrc["id"] = video_h264_rtx_ssrc;
-    rtx_msid_ssrc["attribute"] = "msid";
-    rtx_msid_ssrc["value"] = "WebrtcStreamServer VideoTrackId";
-    answe_jsonr["media"][0]["ssrcs"].push_back(rtx_msid_ssrc);
+      nlohmann::json rtx_msid_ssrc;
+      rtx_msid_ssrc["id"] = video_h264_rtx_ssrc;
+      rtx_msid_ssrc["attribute"] = "msid";
+      rtx_msid_ssrc["value"] = "WebrtcStreamServer VideoTrackId";
+      answe_jsonr["media"][0]["ssrcs"].push_back(rtx_msid_ssrc);
 
-    nlohmann::json rtx_mslabel_ssrc;
-    rtx_mslabel_ssrc["id"] = video_h264_rtx_ssrc;
-    rtx_mslabel_ssrc["attribute"] = "mslabel";
-    rtx_mslabel_ssrc["value"] = "WebrtcStreamServer";
-    answe_jsonr["media"][0]["ssrcs"].push_back(rtx_mslabel_ssrc);
+      nlohmann::json rtx_mslabel_ssrc;
+      rtx_mslabel_ssrc["id"] = video_h264_rtx_ssrc;
+      rtx_mslabel_ssrc["attribute"] = "mslabel";
+      rtx_mslabel_ssrc["value"] = "WebrtcStreamServer";
+      answe_jsonr["media"][0]["ssrcs"].push_back(rtx_mslabel_ssrc);
 
-    nlohmann::json rtx_label_ssrc;
-    rtx_label_ssrc["id"] = video_h264_rtx_ssrc;
-    rtx_label_ssrc["attribute"] = "label";
-    rtx_label_ssrc["value"] = "VideoTrackId";
-    answe_jsonr["media"][0]["ssrcs"].push_back(rtx_label_ssrc);
+      nlohmann::json rtx_label_ssrc;
+      rtx_label_ssrc["id"] = video_h264_rtx_ssrc;
+      rtx_label_ssrc["attribute"] = "label";
+      rtx_label_ssrc["value"] = "VideoTrackId";
+      answe_jsonr["media"][0]["ssrcs"].push_back(rtx_label_ssrc);
+    }
 
-    {
+    // 只在有 Opus payload type 时才添加音频媒体
+    if (rtp_opus_payload_ != -1) {
       nlohmann::json audio_media;
       audio_media["type"] = "audio";
       audio_media["port"] = 9;
@@ -390,7 +526,8 @@ std::string WebrtcTransport::CreateAnswer() {
       answe_jsonr["media"][1]["connection"] = audio_connection;
 
       answe_jsonr["media"][1]["mid"] = "1";
-      answe_jsonr["media"][1]["direction"] = "sendonly";
+      // 根据场景设置 direction：publisher 场景为 recvonly，viewer 场景为 sendonly
+      answe_jsonr["media"][1]["direction"] = audio_direction;
       answe_jsonr["media"][1]["rtcpMux"] = "rtcp-mux";
       answe_jsonr["media"][1]["msid"] = "WebrtcStreamServer AudioTrackId";
 
@@ -434,7 +571,7 @@ std::string WebrtcTransport::CreateAnswer() {
       label_ssrc["attribute"] = "label";
       label_ssrc["value"] = "AudioTrackId";
       answe_jsonr["media"][1]["ssrcs"].push_back(label_ssrc);
-    }
+    }  // if (rtp_opus_payload_ != -1)
 
     answer = sdptransform::write(answe_jsonr);
   } catch (std::exception& e) {
@@ -446,19 +583,29 @@ std::string WebrtcTransport::CreateAnswer() {
   video_rtp_params.ssrc = video_h264_ssrc;
   video_rtp_params.clock_rate = 90000;
   video_rtp_params.payload_type = rtp_h264_payload_;
-  video_rtp_params.rtx_ssrc = video_h264_rtx_ssrc;
-  video_rtp_params.rtx_payload_type = rtp_h264_rtx_payload_;
-  video_rtp_params.is_rtx_enabled = true;
+  // 只在有 RTX payload type 时才启用 RTX
+  if (rtp_h264_rtx_payload_ != -1) {
+    video_rtp_params.rtx_ssrc = video_h264_rtx_ssrc;
+    video_rtp_params.rtx_payload_type = rtp_h264_rtx_payload_;
+    video_rtp_params.is_rtx_enabled = true;
+  } else {
+    video_rtp_params.is_rtx_enabled = false;
+  }
   video_rtp_params.is_nack_enable_ = true;
   video_rtp_params.media_type = StreamTrack::RtpParams::MediaType::kVideo;
   media_stream_->AddStreamTrack(video_rtp_params);
-  StreamTrack::RtpParams audio_rtp_params;
-  audio_rtp_params.ssrc = audio_opus_ssrc;
-  audio_rtp_params.clock_rate = 48000;
-  audio_rtp_params.payload_type = rtp_opus_payload_;
-  audio_rtp_params.is_nack_enable_ = true;
-  audio_rtp_params.media_type = StreamTrack::RtpParams::MediaType::kAudio;
-  media_stream_->AddStreamTrack(audio_rtp_params);
+  
+  // 只在有 Opus payload type 时才添加音频流轨道
+  if (rtp_opus_payload_ != -1) {
+    StreamTrack::RtpParams audio_rtp_params;
+    audio_rtp_params.ssrc = audio_opus_ssrc;
+    audio_rtp_params.clock_rate = 48000;
+    audio_rtp_params.payload_type = rtp_opus_payload_;
+    audio_rtp_params.is_nack_enable_ = true;
+    audio_rtp_params.media_type = StreamTrack::RtpParams::MediaType::kAudio;
+    media_stream_->AddStreamTrack(audio_rtp_params);
+  }
+  
   return answer;
 }
 
@@ -540,6 +687,99 @@ void WebrtcTransport::OnIncomingOpusPacket(MediaPacket::Pointer packet) {
   media_stream_->ReceiveOpusPacket(packet);
 }
 
+void WebrtcTransport::RegisterRtpReceiverObserver(RtpReceiverObserver* observer) {
+  rtp_receiver_observer_ = observer;
+}
+
+void WebrtcTransport::OnRtpDepacketized(MediaPacket::Pointer packet) {
+  if (packet && packet->PacketType() == MediaPacket::Type::kVideo) {
+    const int64_t now_ms = TimeMillis();
+    if (first_video_packet_time_ms_ == 0) {
+      first_video_packet_time_ms_ = now_ms;
+    }
+
+    if (packet->IsKey()) {
+      if (awaiting_keyframe_) {
+        int64_t wait_time = last_pli_request_time_ms_ > 0 ? now_ms - last_pli_request_time_ms_ : 0;
+        spdlog::info("WebrtcTransport: Keyframe received after PLI (waited {} ms)", wait_time);
+      }
+      last_video_keyframe_time_ms_ = now_ms;
+      awaiting_keyframe_ = false;
+    } else {
+      const int64_t reference_time =
+          (last_video_keyframe_time_ms_ > 0) ? last_video_keyframe_time_ms_ : first_video_packet_time_ms_;
+      if (reference_time > 0) {
+        const int64_t gap = now_ms - reference_time;
+        if (gap >= keyframe_timeout_ms_) {
+          const int64_t pli_gap = last_pli_request_time_ms_ > 0 ? now_ms - last_pli_request_time_ms_ : pli_cooldown_ms_;
+          if (pli_gap >= pli_cooldown_ms_) {
+            spdlog::warn("WebrtcTransport: No keyframe for {} ms, requesting PLI", gap);
+            if (SendPictureLossIndication()) {
+              last_pli_request_time_ms_ = now_ms;
+              awaiting_keyframe_ = true;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 【日志优化】注释掉频繁的解包日志，保留关键错误日志
+  // static uint32_t depacketized_count = 0;
+  // depacketized_count++;
+  // bool is_video = (packet->PacketType() == MediaPacket::Type::kVideo);
+  // bool is_key = packet->IsKey();
+  // bool should_log = is_key || (depacketized_count % 100 == 0) || (depacketized_count == 1);
+  // 
+  // if (should_log) {
+  //   spdlog::info("[W2R_DEBUG] WebrtcTransport::OnRtpDepacketized: {} packet #{} - size: {}, timestamp: {}, is_key: {}", 
+  //                is_video ? "video" : "audio", depacketized_count, packet->Size(), 
+  //                packet->TimestampMillis(), is_key);
+  // }
+  
+  static uint32_t depacketized_count = 0;
+  depacketized_count++;
+  
+  if (rtp_receiver_observer_) {
+    rtp_receiver_observer_->OnRtpMediaPacket(packet);
+  } else {
+    if (depacketized_count == 1) {
+      spdlog::warn("[W2R_DEBUG] WebrtcTransport::OnRtpDepacketized: No RTP receiver observer registered");
+    }
+  }
+}
+
+// 发送 RTCP PLI（Payload-Specific Feedback，FMT=1），格式：
+//   [V=2|P|FMT=1][PT=206][length][sender_ssrc][media_ssrc]
+bool WebrtcTransport::SendPictureLossIndication() {
+  if (!dtls_ready_) {
+    spdlog::warn("[W2R_DEBUG] WebrtcTransport::SendPictureLossIndication: DTLS not ready, skip PLI");
+    return false;
+  }
+  if (remote_video_ssrc_ == 0 || local_video_ssrc_ == 0) {
+    spdlog::warn("[W2R_DEBUG] WebrtcTransport::SendPictureLossIndication: Missing SSRC (local={}, remote={})",
+                 local_video_ssrc_, remote_video_ssrc_);
+    return false;
+  }
+
+  uint8_t buffer[12] = {0};
+  ByteWriter writer(buffer, sizeof(buffer));
+  bool ok = writer.WriteUInt8(static_cast<uint8_t>((2 << 6) | 1));  // V=2, FMT=1 (PLI)
+  ok = ok && writer.WriteUInt8(kRtcpTypePsfb);
+  ok = ok && writer.WriteUInt16(2);  // length = (12/4) - 1
+  ok = ok && writer.WriteUInt32(local_video_ssrc_);
+  ok = ok && writer.WriteUInt32(remote_video_ssrc_);
+  if (!ok) {
+    spdlog::error("[W2R_DEBUG] WebrtcTransport::SendPictureLossIndication: Failed to serialize PLI packet");
+    return false;
+  }
+
+  OnRtcpPacketSend(writer.Data(), static_cast<int>(writer.Used()));
+  pli_request_count_++;
+  spdlog::debug("WebrtcTransport: PLI sent (count: {})", pli_request_count_.load());
+  return true;
+}
+
 void WebrtcTransport::OnUdpSocketDataReceive(uint8_t* data,
                                       size_t len,
                                       udp::endpoint* remote_ep) {
@@ -558,10 +798,6 @@ void WebrtcTransport::OnUdpSocketDataReceive(uint8_t* data,
 void WebrtcTransport::ProcessUdpDataInOwnThread(uint8_t* data,
                                                 size_t len,
                                                 const udp::endpoint& remote_ep) {
-  // spdlog::info("WebrtcTransport: processing {} bytes from {}:{}, use_shared={}, selected_port={}", 
-  //              len, remote_ep.address().to_string(), remote_ep.port(),
-  //              use_shared_socket_, selected_endpoint_.port());
-  
   // 如果是共享 socket 模式，在收到第一个数据包时注册 endpoint
   if (use_shared_socket_ && selected_endpoint_.port() == 0) {
     selected_endpoint_ = remote_ep;
@@ -569,6 +805,31 @@ void WebrtcTransport::ProcessUdpDataInOwnThread(uint8_t* data,
     spdlog::info("WebrtcTransport: auto-registered endpoint {}:{} from first packet",
                  selected_endpoint_.address().to_string(), selected_endpoint_.port());
   }
+  
+  // 在 DTLS 就绪后，记录所有接收到的数据包类型（用于调试）
+  if (dtls_ready_ && len > 0) {
+    bool is_stun = StunMessage::IsStun(data, len);
+    bool is_dtls = DtlsContext::IsDtls(data, len);
+    bool is_rtcp = RtcpPacket::IsRtcp(data, len);
+    bool is_rtp = RtpPacket::IsRtp(data, len);
+    
+    // 只在不是 STUN 和 DTLS 时记录（STUN 和 DTLS 包太多）
+    // 【日志优化】注释掉频繁的接收包日志，保留关键错误日志
+    // if (!is_stun && !is_dtls) {
+    //   spdlog::info("[W2R_DEBUG] WebrtcTransport: Received {} bytes from {}:{}, is_stun={}, is_dtls={}, is_rtcp={}, is_rtp={}, first_byte=0x{:02x}", 
+    //                len, remote_ep.address().to_string(), remote_ep.port(),
+    //                is_stun, is_dtls, is_rtcp, is_rtp, data[0]);
+    // }
+    
+    // 如果是推流场景且收到第一个 RTP/RTCP 包，记录
+      if (rtp_receiver_observer_ && (is_rtcp || is_rtp)) {
+        static bool first_media_packet_logged = false;
+        if (!first_media_packet_logged) {
+          spdlog::info("WebrtcTransport: First media packet received");
+          first_media_packet_logged = true;
+        }
+      }
+    }
   
   if (StunMessage::IsStun(data, len)) {
     // spdlog::debug("WebrtcTransport: processing STUN message");  // 注释掉，避免日志刷屏
@@ -580,11 +841,352 @@ void WebrtcTransport::ProcessUdpDataInOwnThread(uint8_t* data,
     else
       spdlog::warn("Dtls is not ready yet.");
   } else if (RtcpPacket::IsRtcp(data, len)) {
+    // RTCP 包：先检查 RTCP（因为 RTCP 的识别更严格，检查 payload type）
+    // 【日志优化】注释掉频繁的 RTCP 包日志，保留错误日志
+    // spdlog::info("[W2R_DEBUG] WebrtcTransport: Received RTCP packet, size: {}", len);
     int length = 0;
     if (!recv_srtp_session_->UnprotectRtcp(data, len, &length)) {
-      spdlog::warn("Failed to unprotect the incoming RTCP packet.");
+      spdlog::warn("[W2R_DEBUG] WebrtcTransport: Failed to unprotect the incoming RTCP packet.");
+    } else {
+      // spdlog::info("[W2R_DEBUG] WebrtcTransport: RTCP packet unprotected successfully, size: {}", length);
     }
     media_stream_->ReceiveRctp(data, length);
+  } else if (RtpPacket::IsRtp(data, len) && dtls_ready_ && !RtcpPacket::IsRtcp(data, len)) {
+    // RTP 包：确保不是 RTCP 包（RTCP 和 RTP 都使用版本号 2，需要排除 RTCP）
+    // 处理 RTP 包（接收端模式）
+    // 【日志优化】使用采样日志，每 100 个包打印一次，减少日志密度
+    static uint32_t rtp_packet_count = 0;
+    static uint32_t last_logged_seq = 0;
+    rtp_packet_count++;
+    
+    int length = 0;
+    if (recv_srtp_session_->UnprotectRtp(data, len, &length)) {
+      // 解析 RTP 头部获取基本信息
+      if (length < 12) {
+        spdlog::warn("[W2R_DEBUG] WebrtcTransport: RTP packet too small after SRTP unprotect");
+        return;
+      }
+      
+      // 从 RTP 头部提取信息（大端序）
+      uint8_t payload_type = (data[1] >> 1) & 0x7F;
+      uint16_t seq_num = LoadUInt16BE(data + 2);
+      uint32_t timestamp = LoadUInt32BE(data + 4);
+      uint32_t ssrc = LoadUInt32BE(data + 8);
+      
+      // 日志已优化：只在首次包或异常情况记录
+      if (rtp_packet_count == 1) {
+        spdlog::info("WebrtcTransport: First RTP packet received, payload_type: {}, ssrc: {}", 
+                     payload_type, ssrc);
+      } else if (last_logged_seq > 0 && (seq_num < last_logged_seq || seq_num > last_logged_seq + 200)) {
+        // 序列号异常（可能丢包或回绕）
+        spdlog::warn("WebrtcTransport: RTP sequence number anomaly, last: {}, current: {}", 
+                     last_logged_seq, seq_num);
+      }
+      last_logged_seq = seq_num;
+      
+      // 计算 header 大小（固定 12 字节 + 可能的扩展）
+      uint8_t cc = data[0] & 0x0F;
+      uint32_t header_size = 12 + (cc * 4);
+      bool has_extension = (data[0] & 0x10) != 0;
+      uint16_t ext_len = 0;
+      
+      if (has_extension && length >= header_size + 4) {
+        ext_len = LoadUInt16BE(data + header_size + 2);
+        uint32_t ext_size = 4 + (ext_len * 4);
+        
+        // 【诊断日志】检查扩展头长度是否合理
+        static uint32_t ext_log_count = 0;
+        if (++ext_log_count <= 10 || ext_log_count % 1000 == 0) {
+          spdlog::info("[W2R_DEBUG] RTP extension header: ext_len={}, ext_size={}, header_size_before={}, total_length={}", 
+                       ext_len, ext_size, header_size, length);
+        }
+        
+        // 验证扩展头长度是否合理（不应超过剩余长度）
+        if (ext_size > length - header_size) {
+          spdlog::error("[W2R_DEBUG] WebrtcTransport: Invalid RTP extension length: ext_len={}, ext_size={}, available={}", 
+                       ext_len, ext_size, length - header_size);
+          return;
+        }
+        
+        header_size += ext_size;
+      }
+      
+      if (length < header_size) {
+        spdlog::warn("WebrtcTransport: RTP packet too small for header (header_size={}, length={}, cc={}, has_ext={}, ext_len={})", 
+                     header_size, length, cc, has_extension, ext_len);
+        return;
+      }
+      
+      // 【诊断日志】检查 payload 第一个字节（NAL type）
+      if (length > header_size) {
+        uint8_t first_payload_byte = data[header_size];
+        uint8_t nal_type = first_payload_byte & 0x1F;
+        
+        // RTP payload 详细信息改为 debug，只在可疑情况警告
+        bool is_suspicious = nal_type > 9 && nal_type != 24 && nal_type != 28;
+        if (is_suspicious) {
+          spdlog::warn("WebrtcTransport: Suspicious NAL type: {} (seq: {}, first_byte: 0x{:02x})", 
+                       nal_type, seq_num, first_payload_byte);
+        } else {
+          spdlog::debug("WebrtcTransport: RTP payload - seq: {}, nal_type: {}", seq_num, nal_type);
+        }
+      }
+      
+      // 创建 RtpPacket 对象
+      RtpPacket rtp_packet(ssrc, seq_num, timestamp, header_size, 
+                          const_cast<uint8_t*>(data), length);
+      
+      // 【关键修复】使用 Jitter Buffer 排序 RTP 包
+      // 目的：处理 UDP 传输导致的包乱序问题
+      // 参考：cpp_media_server 的 jitterbuffer 实现
+      if (jitter_buffer_) {
+        jitter_buffer_->InputRtpPacket(&rtp_packet);
+      } else {
+        // 如果没有 Jitter Buffer，直接解包（向后兼容）
+        // 根据 payload_type 选择解包器
+        // 【关键修复】支持所有 H.264 payload types（浏览器可能使用不同的 payload type）
+        // 参考：docs/webrtc2rtmp实现文档.md - 问题解决记录 - 问题 2
+        if (h264_payload_types_.find(payload_type) != h264_payload_types_.end() && h264_depacketizer_) {
+          // 【关键修复】解包器内部已经通过观察者模式调用了 OnRtpDepacketized，
+          // 这里不需要再次调用，避免重复处理
+          auto packet = h264_depacketizer_->Depacketize(&rtp_packet);
+          // 解包器内部会通过 observer_->OnMediaPacketDepacketized 自动调用 OnRtpDepacketized
+          // 这里不需要手动调用，避免重复处理
+          (void)packet;  // 避免未使用变量警告
+        } else if (payload_type == rtp_opus_payload_ && opus_depacketizer_) {
+          spdlog::debug("[W2R_DEBUG] WebrtcTransport: Depacketizing Opus RTP packet");
+          auto packet = opus_depacketizer_->Depacketize(&rtp_packet);
+          if (packet) {
+            spdlog::info("[W2R_DEBUG] WebrtcTransport: Opus depacketized, packet size: {}, timestamp: {}", 
+                         (*packet)->Size(), (*packet)->TimestampMillis());
+            // 解包成功，通过 OnRtpDepacketized 处理
+            OnRtpDepacketized(*packet);
+          } else {
+            spdlog::debug("[W2R_DEBUG] WebrtcTransport: Opus depacketize returned null");
+          }
+        } else {
+        // 【问题 5】RTX payload type 检查
+        // 问题：只检查一个 RTX payload type，但实际上可能有多个
+        // 当前实现：只检查 rtp_h264_rtx_payload_（与第一个 H.264 payload type 对应的 RTX）
+        // 待改进：检查所有 RTX payload types（需要收集所有 RTX payload types）
+        // 参考：docs/webrtc2rtmp实现文档.md - 问题解决记录 - 问题 5
+        // 注意：payload_type 51 不在 offer SDP 中，可能是浏览器动态生成的另一个 RTX payload type
+        bool is_rtx = (payload_type == rtp_h264_rtx_payload_);
+        
+        // 记录未知的 payload type（排除 RTX，因为 RTX 包不需要解包）
+        if (!is_rtx && h264_payload_types_.find(payload_type) == h264_payload_types_.end()) {
+          // 构建详细的 payload types 信息用于调试
+          std::string h264_pts_str = "none";
+          if (!h264_payload_types_.empty()) {
+            std::vector<std::string> pts_vec;
+            for (const auto& pt : h264_payload_types_) {
+              pts_vec.push_back(std::to_string(pt));
+            }
+            h264_pts_str = "[" + std::string(pts_vec[0]);
+            for (size_t i = 1; i < pts_vec.size(); ++i) {
+              h264_pts_str += ", " + pts_vec[i];
+            }
+            h264_pts_str += "]";
+          }
+          
+          // 【问题 5 调试】对于 payload_type 51，检查包内容，确认是否为 RTX 包或包含 H.264 数据
+          // RTX 包格式：RTP header + OSN (2 bytes) + Original RTP Packet Payload
+          // 如果 payload_type 51 是 RTX 包，payload 前 2 字节是 OSN，后面是原始 RTP 包 payload
+          if (payload_type == 51 && length > header_size + 2) {
+            // 检查 payload 前几个字节（跳过可能的 OSN），看是否是 H.264 数据
+            // H.264 数据特征：NAL unit 起始码 0x00000001 或 FU-A header
+            uint8_t* payload_start = data + header_size;
+            size_t payload_size = length - header_size;
+            
+            // 尝试跳过 OSN（2 字节），检查是否是 H.264 数据
+            bool might_be_rtx = false;
+            bool might_be_h264 = false;
+            uint8_t nal_type = 0;
+            
+            if (payload_size >= 3) {
+              // 检查是否是 NAL unit 起始码（0x00000001 或 0x000001）
+              if (payload_start[0] == 0x00 && payload_start[1] == 0x00 && 
+                  (payload_start[2] == 0x00 || payload_start[2] == 0x01)) {
+                might_be_h264 = true;
+                if (payload_size >= 5 && payload_start[2] == 0x01) {
+                  nal_type = payload_start[3] & 0x1F;
+                } else if (payload_size >= 6 && payload_start[2] == 0x00 && payload_start[3] == 0x01) {
+                  nal_type = payload_start[4] & 0x1F;
+                }
+              }
+              // 检查是否是 FU-A header（第一个字节是 FU indicator，第二个字节是 FU header）
+              else if (payload_size >= 2) {
+                uint8_t fu_indicator = payload_start[0];
+                uint8_t fu_header = payload_start[1];
+                if ((fu_indicator & 0x1F) < 24 && (fu_header & 0xE0) != 0) {
+                  might_be_h264 = true;
+                  nal_type = fu_header & 0x1F;
+                }
+              }
+              // 【关键修复】检查是否是 Single NAL Unit（第一个字节就是 NAL unit header）
+              // Single NAL Unit 格式：第一个字节的低 5 位是 NAL type
+              else if (payload_size >= 1) {
+                uint8_t first_byte = payload_start[0];
+                uint8_t possible_nal_type = first_byte & 0x1F;
+                // 检查是否是有效的 NAL type（1-23 是 Single NAL Unit）
+                if (possible_nal_type >= 1 && possible_nal_type <= 23) {
+                  might_be_h264 = true;
+                  nal_type = possible_nal_type;
+                }
+              }
+              
+              // 如果直接检查不是 H.264，尝试跳过 OSN（2 字节）再检查
+              if (!might_be_h264 && payload_size >= 3) {
+                uint8_t* payload_after_osn = payload_start + 2;
+                size_t payload_after_osn_size = payload_size - 2;
+                if (payload_after_osn_size >= 3 && payload_after_osn[0] == 0x00 && payload_after_osn[1] == 0x00 && 
+                    (payload_after_osn[2] == 0x00 || payload_after_osn[2] == 0x01)) {
+                  might_be_rtx = true;
+                  might_be_h264 = true;
+                  if (payload_after_osn_size >= 5 && payload_after_osn[2] == 0x01) {
+                    nal_type = payload_after_osn[3] & 0x1F;
+                  } else if (payload_after_osn_size >= 6 && payload_after_osn[2] == 0x00 && payload_after_osn[3] == 0x01) {
+                    nal_type = payload_after_osn[4] & 0x1F;
+                  }
+                } else if (payload_after_osn_size >= 2) {
+                  uint8_t fu_indicator = payload_after_osn[0];
+                  uint8_t fu_header = payload_after_osn[1];
+                  if ((fu_indicator & 0x1F) < 24 && (fu_header & 0xE0) != 0) {
+                    might_be_rtx = true;
+                    might_be_h264 = true;
+                    nal_type = fu_header & 0x1F;
+                  }
+                }
+                // 【关键修复】检查跳过 OSN 后是否是 Single NAL Unit
+                else if (payload_after_osn_size >= 1) {
+                  uint8_t first_byte = payload_after_osn[0];
+                  uint8_t possible_nal_type = first_byte & 0x1F;
+                  // 检查是否是有效的 NAL type（1-23 是 Single NAL Unit）
+                  if (possible_nal_type >= 1 && possible_nal_type <= 23) {
+                    might_be_rtx = true;
+                    might_be_h264 = true;
+                    nal_type = possible_nal_type;
+                  }
+                }
+              }
+            }
+            
+            // 输出调试信息（限制频率，每 100 个包输出一次）
+            static uint32_t payload_51_debug_count = 0;
+            payload_51_debug_count++;
+            if (payload_51_debug_count == 1 || payload_51_debug_count % 100 == 0) {
+              std::string preview = "";
+              size_t preview_len = std::min(payload_size, size_t(20));
+              for (size_t i = 0; i < preview_len; i++) {
+                char hex[4];
+                snprintf(hex, sizeof(hex), "%02x ", payload_start[i]);
+                preview += hex;
+              }
+              
+              spdlog::warn("[W2R_DEBUG] WebrtcTransport: payload_type 51 analysis - size: {}, might_be_rtx: {}, might_be_h264: {}, nal_type: {}, preview: {}", 
+                           payload_size, might_be_rtx, might_be_h264, nal_type, preview);
+              
+              // 如果检测到 SPS/PPS，特别标记
+              if (nal_type == 7) {
+                spdlog::warn("[W2R_DEBUG] WebrtcTransport: payload_type 51 contains SPS (NAL type 7)!");
+              } else if (nal_type == 8) {
+                spdlog::warn("[W2R_DEBUG] WebrtcTransport: payload_type 51 contains PPS (NAL type 8)!");
+              }
+            }
+            
+            // 【问题 5 修复】如果检测到包含 H.264 数据，尝试解包
+            // 即使 payload_type 51 不在 offer SDP 中，如果包含 H.264 数据，也应该解包
+            // 【关键修复】在解包前检查 nal_type，如果是 0 则直接拒绝（避免无效数据传递到下游）
+            if (might_be_h264 && h264_depacketizer_) {
+              // 如果检测到无效的 nal_type 0，直接拒绝，不尝试解包
+              if (nal_type == 0) {
+                static uint32_t reject_type0_count = 0;
+                reject_type0_count++;
+                if (reject_type0_count <= 10 || reject_type0_count % 100 == 0) {
+                  spdlog::warn("[W2R_DEBUG] WebrtcTransport: Rejecting payload_type 51 with invalid NAL type 0 (count: {})", reject_type0_count);
+                }
+                // 不尝试解包，直接跳过
+              } else {
+                // 如果是 RTX 包，需要先解 RTX（跳过 OSN）
+                if (might_be_rtx && payload_size >= 2) {
+                  // 创建新的 RTP 包，跳过 OSN（前 2 字节）
+                  // RTX 包格式：RTP header + OSN (2 bytes) + Original RTP Packet Payload
+                  // 我们需要创建一个新的 RTP 包，payload 跳过 OSN
+                  uint32_t new_payload_size = payload_size - 2;
+                  uint32_t new_total_size = header_size + new_payload_size;
+                  
+                  // 创建临时缓冲区，复制 RTP header 和 payload（跳过 OSN）
+                  std::vector<uint8_t> temp_buffer(new_total_size);
+                  memcpy(temp_buffer.data(), data, header_size);  // 复制 RTP header
+                  memcpy(temp_buffer.data() + header_size, payload_start + 2, new_payload_size);  // 复制 payload（跳过 OSN）
+                  
+                  // 创建新的 RtpPacket（使用临时缓冲区）
+                  RtpPacket rtx_rtp_packet(ssrc, seq_num, timestamp, header_size,
+                                         temp_buffer.data(), new_total_size);
+                  
+                  // 尝试解包（解包器内部会通过观察者模式自动调用 OnRtpDepacketized）
+                  auto packet = h264_depacketizer_->Depacketize(&rtx_rtp_packet);
+                  if (packet) {
+                    // 从 MediaPacket 中读取真实的 nal_type（用于日志）
+                    uint8_t real_nal_type = 0;
+                    if ((*packet)->Size() >= 5) {
+                      const uint8_t* pkt_data = (*packet)->Data();
+                      // 查找起始码后的 NAL type
+                      if (pkt_data[0] == 0x00 && pkt_data[1] == 0x00 && 
+                          pkt_data[2] == 0x00 && pkt_data[3] == 0x01) {
+                        real_nal_type = pkt_data[4] & 0x1F;
+                      } else if (pkt_data[0] == 0x00 && pkt_data[1] == 0x00 && 
+                                 pkt_data[2] == 0x01) {
+                        real_nal_type = pkt_data[3] & 0x1F;
+                      }
+                    }
+                    spdlog::info("[W2R_DEBUG] WebrtcTransport: payload_type 51 (RTX) depacketized successfully, nal_type: {} (from packet)", real_nal_type);
+                    // 解包器内部会通过 observer_->OnMediaPacketDepacketized 自动调用 OnRtpDepacketized
+                    // 这里不需要手动调用，避免重复处理
+                  } else {
+                    spdlog::debug("[W2R_DEBUG] WebrtcTransport: payload_type 51 (RTX) depacketize returned null (nal_type: {})", nal_type);
+                  }
+                } else {
+                  // 不是 RTX 包，直接尝试解包（解包器内部会通过观察者模式自动调用 OnRtpDepacketized）
+                  auto packet = h264_depacketizer_->Depacketize(&rtp_packet);
+                  if (packet) {
+                    // 从 MediaPacket 中读取真实的 nal_type（用于日志）
+                    uint8_t real_nal_type = 0;
+                    if ((*packet)->Size() >= 5) {
+                      const uint8_t* pkt_data = (*packet)->Data();
+                      // 查找起始码后的 NAL type
+                      if (pkt_data[0] == 0x00 && pkt_data[1] == 0x00 && 
+                          pkt_data[2] == 0x00 && pkt_data[3] == 0x01) {
+                        real_nal_type = pkt_data[4] & 0x1F;
+                      } else if (pkt_data[0] == 0x00 && pkt_data[1] == 0x00 && 
+                                 pkt_data[2] == 0x01) {
+                        real_nal_type = pkt_data[3] & 0x1F;
+                      }
+                    }
+                    spdlog::info("[W2R_DEBUG] WebrtcTransport: payload_type 51 (H.264) depacketized successfully, nal_type: {} (from packet)", real_nal_type);
+                    // 解包器内部会通过 observer_->OnMediaPacketDepacketized 自动调用 OnRtpDepacketized
+                    // 这里不需要手动调用，避免重复处理
+                  } else {
+                    spdlog::debug("[W2R_DEBUG] WebrtcTransport: payload_type 51 (H.264) depacketize returned null (nal_type: {})", nal_type);
+                  }
+                }
+              }
+            }
+          } else {
+            spdlog::debug("[W2R_DEBUG] WebrtcTransport: Unknown payload_type: {} (h264 answer: {}, h264 supported: {}, opus: {}, rtx: {})", 
+                          payload_type, rtp_h264_payload_, h264_pts_str, 
+                          rtp_opus_payload_, rtp_h264_rtx_payload_);
+          }
+        } else if (is_rtx) {
+          // RTX 包不需要解包，浏览器会自动重传原始包
+          spdlog::debug("[W2R_DEBUG] WebrtcTransport: Received RTX packet (payload_type: {}), ignoring (RTX packets are handled by browser)", 
+                        payload_type);
+          }
+        }
+      }
+    } else {
+      spdlog::warn("[W2R_DEBUG] WebrtcTransport: Failed to unprotect RTP packet");
+    }
   } else {
     spdlog::debug("Received unknown packet type, {} bytes", len);
   }
@@ -619,7 +1221,7 @@ void WebrtcTransport::OnStunMessageSend(uint8_t* data,
 
 void WebrtcTransport::OnIceConnectionCompleted() {
   udp::endpoint new_endpoint = *ice_lite_->GetFavoredCandidate();
-  spdlog::info("WebrtcTransport: ICE connection completed, endpoint: {}:{}",
+  spdlog::info("[W2R_DEBUG] WebrtcTransport::OnIceConnectionCompleted: ICE connection completed, endpoint: {}:{}",
                 new_endpoint.address().to_string(), new_endpoint.port());
 
   // 如果是共享 socket 模式，检查 endpoint 是否需要更新
@@ -664,20 +1266,40 @@ void WebrtcTransport::OnDtlsTransportSetup(SrtpSession::CipherSuite suite,
                                            int localMasterKeySize,
                                            uint8_t* remoteMasterKey,
                                            int remoteMasterKeySize) {
-  spdlog::debug("DTLS ready.");
+  spdlog::info("[W2R_DEBUG] WebrtcTransport::OnDtlsTransportSetup: DTLS ready, cipher suite: {}", 
+               static_cast<int>(suite));
   if (!send_srtp_session_->Init(false, suite, localMasterKey,
                                 localMasterKeySize))
-    spdlog::error("Srtp send session init failed.");
+    spdlog::error("[W2R_DEBUG] WebrtcTransport::OnDtlsTransportSetup: Srtp send session init failed.");
+  else
+    spdlog::info("[W2R_DEBUG] WebrtcTransport::OnDtlsTransportSetup: SRTP send session initialized");
+    
   if (!recv_srtp_session_->Init(true, suite, remoteMasterKey,
                                 remoteMasterKeySize))
-    spdlog::error("Srtp revc session init failed.");
+    spdlog::error("[W2R_DEBUG] WebrtcTransport::OnDtlsTransportSetup: Srtp recv session init failed.");
+  else
+    spdlog::info("[W2R_DEBUG] WebrtcTransport::OnDtlsTransportSetup: SRTP recv session initialized");
+    
   connection_established_ = true;
   {
     std::lock_guard<std::mutex> lock(latch_mutex_);
     latch_count_ = 0;
   }
   latch_cv_.notify_all();
-  spdlog::info("WebrtcTransport: connection established, ready to send media packets");
+  
+  // 根据场景输出不同的日志
+  if (rtp_receiver_observer_) {
+    spdlog::info("[W2R_DEBUG] WebrtcTransport::OnDtlsTransportSetup: Connection established (publisher mode), " 
+                 "ready to receive RTP/RTCP packets from browser. Waiting for browser to send data...");
+    spdlog::info("[W2R_DEBUG] WebrtcTransport::OnDtlsTransportSetup: Note - If browser track is muted, " 
+                 "it may not send data. Check browser console for track status.");
+    // 【可选优化】可以在这里发送 PLI 请求关键帧，主动触发浏览器编码器
+    // 注意：PLI 发送需要知道浏览器的视频 SSRC，已在 SetOffer() 中提取
+    // 参考：docs/webrtc2rtmp实现文档.md - 问题解决记录 - 问题 1
+  } else {
+    spdlog::info("[W2R_DEBUG] WebrtcTransport::OnDtlsTransportSetup: Connection established (viewer mode), " 
+                 "ready to send RTP packets to browser");
+  }
 }
 
 void WebrtcTransport::OnDtlsTransportError() {
@@ -696,5 +1318,102 @@ void WebrtcTransport::Shutdown() {
     latch_count_ = 0;
   }
   latch_cv_.notify_all();
+  
+  // 停止 Jitter Buffer 定时器
+  if (jitter_buffer_timer_) {
+    jitter_buffer_timer_.reset();
+  }
+  if (jitter_buffer_) {
+    jitter_buffer_->Clear();
+    jitter_buffer_.reset();
+  }
+  
   WebrtcTransportManager::GetInstance().Remove(shared_from_this());
+}
+
+// JitterBufferObserver 接口实现
+void WebrtcTransport::OnRtpPacketOutput(RtpPacket* rtp_packet) {
+  if (!rtp_packet) {
+    return;
+  }
+  
+  // 从排序后的 RTP 包中提取信息
+  uint8_t payload_type = rtp_packet->GetPayloadType();
+  
+  // 根据 payload_type 选择解包器
+  if (h264_payload_types_.find(payload_type) != h264_payload_types_.end() && h264_depacketizer_) {
+    // H.264 解包
+    auto packet = h264_depacketizer_->Depacketize(rtp_packet);
+    // 解包器内部会通过 observer_->OnMediaPacketDepacketized 自动调用 OnRtpDepacketized
+    (void)packet;  // 避免未使用变量警告
+  } else if (payload_type == rtp_opus_payload_ && opus_depacketizer_) {
+    // Opus 解包
+    auto packet = opus_depacketizer_->Depacketize(rtp_packet);
+    if (packet) {
+      OnRtpDepacketized(*packet);
+    }
+  } else if (payload_type == 51 && h264_depacketizer_) {
+    // 【关键修复】payload_type 51 可能是浏览器动态生成的 H.264 payload type
+    // 检查 payload 是否包含 H.264 数据，如果是则解包
+    uint32_t header_offset = rtp_packet->GetHeaderOffset();
+    uint32_t total_size = rtp_packet->Size();
+    if (total_size > header_offset) {
+      const uint8_t* payload = rtp_packet->Data() + header_offset;
+      uint32_t payload_size = total_size - header_offset;
+      
+      // 检查是否是 H.264 数据（检查第一个字节的 NAL type）
+      if (payload_size >= 1) {
+        uint8_t nal_type = payload[0] & 0x1F;
+        // 如果是有效的 NAL type（1-23 是 Single NALU，24 是 STAP-A，28 是 FU-A）
+        if ((nal_type >= 1 && nal_type <= 23) || nal_type == 24 || nal_type == 28) {
+          // 是 H.264 数据，尝试解包
+          auto packet = h264_depacketizer_->Depacketize(rtp_packet);
+          (void)packet;  // 避免未使用变量警告
+          return;
+        }
+      }
+    }
+    // 不是 H.264 数据，记录为未知
+    static uint32_t unknown_payload_count = 0;
+    unknown_payload_count++;
+    if (unknown_payload_count <= 10 || unknown_payload_count % 100 == 0) {
+      spdlog::warn("[W2R_DEBUG] WebrtcTransport::OnRtpPacketOutput: Unknown payload type: {}, seq: {}", 
+                   payload_type, rtp_packet->GetSequenceNumber());
+    }
+  } else {
+    // 未知的 payload type，记录日志
+    static uint32_t unknown_payload_count = 0;
+    unknown_payload_count++;
+    if (unknown_payload_count <= 10 || unknown_payload_count % 100 == 0) {
+      spdlog::warn("[W2R_DEBUG] WebrtcTransport::OnRtpPacketOutput: Unknown payload type: {}, seq: {}", 
+                   payload_type, rtp_packet->GetSequenceNumber());
+    }
+  }
+}
+
+void WebrtcTransport::OnRtpPacketLost(uint16_t seq_num) {
+  // 包丢失，请求关键帧（PLI）
+  // 注意：这里可以发送 PLI 请求，但需要知道 SSRC
+  // 目前先记录日志，后续可以扩展
+  static uint32_t lost_count = 0;
+  lost_count++;
+  if (lost_count <= 10 || lost_count % 100 == 0) {
+    spdlog::warn("[W2R_DEBUG] WebrtcTransport::OnRtpPacketLost: Packet lost, seq: {}, count: {}", 
+                 seq_num, lost_count);
+  }
+  
+  // TODO: 发送 PLI 请求关键帧（需要实现 RTCP PLI 包发送）
+  // 参考：docs/webrtc2rtmp实现文档.md - 问题解决记录 - 问题 1
+}
+
+// Timer::Listener 接口实现
+void WebrtcTransport::OnTimerTimeout() {
+  // 定期检查 Jitter Buffer 并输出连续的包
+  if (jitter_buffer_) {
+    jitter_buffer_->CheckAndOutput();
+    // 重新启动定时器
+    if (jitter_buffer_timer_) {
+      jitter_buffer_timer_->AsyncWait(100);  // 每 100ms 检查一次
+    }
+  }
 }

@@ -6,6 +6,15 @@
 #include "byte_buffer.h"
 #include "utils.h"
 
+bool RtpPacket::IsRtp(const uint8_t* data, size_t len) {
+  if (len < 12) {
+    return false;
+  }
+  // 检查 RTP 版本号（前 2 位为 10，即 0x80-0xBF）
+  uint8_t version = (data[0] >> 6) & 0x03;
+  return version == 2;
+}
+
 const uint8_t kNalTypeMask = 0x1F;
 const uint8_t kStapA = 24;
 const uint8_t kFuA = 28;

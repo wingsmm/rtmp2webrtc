@@ -42,11 +42,23 @@ class ServerConfig {
   // 获取 RTMP 连接超时时间（秒）
   int GetRtmpTimeout() const;
   
+  // 获取关键帧超时时间（毫秒）
+  int GetKeyframeTimeoutMs() const;
+  
+  // 获取 PLI 冷却时间（毫秒）
+  int GetPliCooldownMs() const;
+  
   // 获取 GOP 缓存最大大小（包数量）
   size_t GetGopCacheMaxSize() const;
   
   // 获取 MediaPacketPool 最大池大小（包数量）
   size_t GetMediaPacketPoolMaxSize() const;
+  
+  // 获取是否启用本地文件录制
+  bool GetEnableFileRecording() const;
+  
+  // 获取录制文件保存路径
+  const std::string& GetRecordFilePath() const;
   
  private:  
   // 私有构造函数，确保单例模式  
@@ -82,9 +94,21 @@ class ServerConfig {
   // RTMP 连接超时时间（秒）
   int rtmp_timeout_seconds_;
   
+  // 关键帧超时时间（毫秒）
+  int keyframe_timeout_ms_{2000};
+  
+  // PLI 冷却时间（毫秒）
+  int pli_cooldown_ms_{1000};
+  
   // GOP 缓存最大大小（包数量，默认 1000）
   size_t gop_cache_max_size_;
   
   // MediaPacketPool 最大池大小（包数量，默认 100）
   size_t media_packet_pool_max_size_;
+  
+  // 是否启用本地文件录制（默认 false）
+  bool enable_file_recording_;
+  
+  // 录制文件保存路径（默认 "recordings"）
+  std::string record_file_path_;
 };

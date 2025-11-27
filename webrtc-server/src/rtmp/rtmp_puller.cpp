@@ -1,26 +1,26 @@
-#include "media_source.h"
+#include "rtmp_puller.h"
 
 #include <cassert>
 
-#include "byte_buffer.h"
-#include "utils.h"
+#include "core/byte_buffer.h"
+#include "core/utils.h"
 #include "spdlog/spdlog.h"
-#include "server_config.h"
-#include "media_packet_pool.h"
+#include "config/server_config.h"
+#include "media/media_packet_pool.h"
 
-bool MediaSource::IsIOTimeout() {
+bool RtmpPuller::IsIOTimeout() {
   int64_t io_time = TimeMillis() - last_io_time_;
   int64_t timeout_millis = ServerConfig::GetInstance().GetRtmpTimeout() * 1000;
   return !closed_ ? io_time > timeout_millis : true;
 }
 
-void MediaSource::UpdateIOTime() {
+void RtmpPuller::UpdateIOTime() {
   last_io_time_ = TimeMillis();
 }
 
-int MediaSource::InterruptCB(void* opaque) {
+int RtmpPuller::InterruptCB(void* opaque) {
   if (opaque) {
-    bool timeout = static_cast<MediaSource*>(opaque)->IsIOTimeout();
+    bool timeout = static_cast<RtmpPuller*>(opaque)->IsIOTimeout();
     if (timeout)
       spdlog::debug("Detect io timeout.");
     return timeout;
@@ -30,7 +30,7 @@ int MediaSource::InterruptCB(void* opaque) {
   }
 }
 
-bool MediaSource::Open(std::string_view url) {
+bool RtmpPuller::Open(std::string_view url) {
   int ret = -1;
   if (url.size() < 7 || url.substr(0, 7) != "rtmp://")
     return false;
@@ -51,7 +51,7 @@ bool MediaSource::Open(std::string_view url) {
   stream_context_ = avformat_alloc_context();
   if (!stream_context_)
     return false;
-  stream_context_->interrupt_callback.callback = &MediaSource::InterruptCB;
+  stream_context_->interrupt_callback.callback = &RtmpPuller::InterruptCB;
   stream_context_->interrupt_callback.opaque = this;
   UpdateIOTime();
   std::string url_str(url);
@@ -105,11 +105,11 @@ bool MediaSource::Open(std::string_view url) {
   return true;
 }
 
-const std::string& MediaSource::Url() const {
+const std::string& RtmpPuller::Url() const {
   return url_;
 }
 
-void MediaSource::RegisterObserver(Observer* observer) {
+void RtmpPuller::RegisterObserver(Observer* observer) {
   bool need_reopen = false;
   bool need_restart = false;
   {
@@ -153,7 +153,7 @@ void MediaSource::RegisterObserver(Observer* observer) {
   }
 }
 
-void MediaSource::CheckNewObserver() {
+void RtmpPuller::CheckNewObserver() {
   std::unique_lock<std::shared_mutex> guard(observers_mutex_);
   auto cached_packets = gop_cache_.GetCachedPackets();
   size_t cache_size = cached_packets.size();
@@ -172,7 +172,7 @@ void MediaSource::CheckNewObserver() {
   new_observers_.clear();
 }
 
-void MediaSource::DeregisterObserver(Observer* observer) {
+void RtmpPuller::DeregisterObserver(Observer* observer) {
   bool should_stop = false;
   {
     std::unique_lock<std::shared_mutex> guard(observers_mutex_);
@@ -197,7 +197,7 @@ void MediaSource::DeregisterObserver(Observer* observer) {
   }
 }
 
-void MediaSource::Stop() {
+void RtmpPuller::Stop() {
   // 使用原子标志和互斥锁防止多次调用
   bool expected = false;
   if (!stopped_.compare_exchange_strong(expected, true)) {
@@ -232,18 +232,18 @@ void MediaSource::Stop() {
   last_audio_log_time_ = -1;
 }
 
-void MediaSource::Start() {
+void RtmpPuller::Start() {
   spdlog::info("MediaSource started reading packets from: {}", url_);
-  work_thread_ = std::thread(&MediaSource::ReadPacket, this);
+  work_thread_ = std::thread(&RtmpPuller::ReadPacket, this);
 }
 
-void MediaSource::StreamEnd() {
+void RtmpPuller::StreamEnd() {
   std::unique_lock<std::shared_mutex> guard(observers_mutex_);
   for (auto observer : observers_)
     observer->OnMediaSouceEnd();
 }
 
-void MediaSource::ReadPacket() {
+void RtmpPuller::ReadPacket() {
   AVPacket packet;
   int video_packet_count = 0;
   int audio_packet_count = 0;
@@ -333,14 +333,14 @@ void MediaSource::ReadPacket() {
   }
 }
 
-uint64_t MediaSource::GetVideoPacketCount() const {
+uint64_t RtmpPuller::GetVideoPacketCount() const {
   return video_packet_count_.load();
 }
 
-uint64_t MediaSource::GetAudioPacketCount() const {
+uint64_t RtmpPuller::GetAudioPacketCount() const {
   return audio_packet_count_.load();
 }
 
-uint64_t MediaSource::GetTotalPacketCount() const {
+uint64_t RtmpPuller::GetTotalPacketCount() const {
   return video_packet_count_.load() + audio_packet_count_.load();
 }

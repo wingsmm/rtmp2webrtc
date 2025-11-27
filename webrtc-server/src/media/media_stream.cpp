@@ -203,6 +203,9 @@ void MediaStream::ReceiveRctp(uint8_t* data, int len) {
   }
   auto rtcp_packets = rtcp_compound.GetRtcpPackets();
   for (auto p : rtcp_packets) {
+    // RTCP 包类型日志改为 debug
+    spdlog::debug("MediaStream: RTCP packet type: {}, format: {}", p->Type(), p->Format());
+    
     if (p->Type() == kRtcpTypeRtpfb) {
       if (p->Format() == 1) {
         NackPacket* nack_packet = dynamic_cast<NackPacket*>(p);
@@ -216,6 +219,17 @@ void MediaStream::ReceiveRctp(uint8_t* data, int len) {
       ReceiverReportPacket* rr_packet = dynamic_cast<ReceiverReportPacket*>(p);
       auto report_blocks = rr_packet->GetReportBlocks();
       for (auto block : report_blocks) {
+        // RR 包详细信息改为 debug，只在异常时警告
+        spdlog::debug("MediaStream: RR packet - source_ssrc: {}, extended_high_seq_num: {}, "
+                      "fraction_lost: {}, cumulative_lost: {}, jitter: {}", 
+                      block.source_ssrc, block.extended_high_seq_num, 
+                      block.fraction_lost, block.cumulative_lost, block.jitter);
+        
+        // 如果序列号为 0，说明浏览器没有发送任何 RTP 包
+        if (block.extended_high_seq_num == 0) {
+          spdlog::warn("MediaStream: Browser has not sent any RTP packets (extended_high_seq_num is 0)");
+        }
+        
         // When RTX is enabled, the RR packet of RTX is ignored.
         auto stream_iter = stream_tracks_.find(block.source_ssrc);
         if (stream_iter != stream_tracks_.end())

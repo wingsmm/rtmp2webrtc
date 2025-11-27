@@ -10,9 +10,9 @@
 #include <cstdint>
 #include <string_view>
 
-#include "media_packet.h"
-#include "opus_transcoder.h"
-#include "gop_cache.h"
+#include "media/media_packet.h"
+#include "transcoder/opus_transcoder.h"
+#include "media/gop_cache.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -20,7 +20,7 @@ extern "C" {
 #include <libavutil/avutil.h>
 }
 
-class MediaSource {
+class RtmpPuller {
  public:
   class Observer {
    public:
