@@ -56,6 +56,19 @@ class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
    * @brief 获取已发送的 PLI 次数（用于监控）
    */
   uint64_t GetPliRequestCount() const { return pli_request_count_.load(); }
+  
+  /**
+   * @brief 获取连接的详细统计信息
+   */
+  struct ConnectionStatistics {
+    std::string stream_id;
+    uint64_t rtp_packet_count{0};
+    uint64_t average_delay_ms{0};
+    uint64_t pli_request_count{0};
+    uint32_t jitter{0};  // 接收端 Jitter（采样点）
+    std::vector<MediaStream::StreamStatistics> stream_stats;  // 每个 StreamTrack 的统计信息
+  };
+  ConnectionStatistics GetConnectionStatistics() const;
 
   // RTP 接收端观察者接口
   class RtpReceiverObserver {
@@ -144,6 +157,13 @@ class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
   // Jitter Buffer（用于 RTP 包排序）
   std::unique_ptr<JitterBuffer> jitter_buffer_;
   std::unique_ptr<Timer> jitter_buffer_timer_;
+  
+  // Jitter 计算（接收端）
+  void CalculateJitter(uint32_t rtp_timestamp, uint32_t clock_rate, int64_t recv_time_ms);
+  int64_t last_pkt_recv_time_ms_{0};
+  uint32_t last_rtp_timestamp_{0};
+  uint32_t jitter_q4_{0};  // Q4 格式的 Jitter（单位：采样点）
+  uint32_t GetJitter() const { return jitter_q4_ >> 4; }  // 转换为采样点单位
   
   // JitterBufferObserver 接口实现
   void OnRtpPacketOutput(RtpPacket* rtp_packet) override;

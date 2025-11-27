@@ -119,7 +119,32 @@ void StreamTrack::ReceiveReceiverReport(const ReportBlock& report_block) {
     uint32_t rtp_compact_ntp =
         compact_ntp - report_block.delay_since_last_sr - report_block.last_sr;
     rtt_ = NtpTime::CreateFromCompactNtp(rtp_compact_ntp).ToMillis();
+    
+    // 计算平均 RTT（平滑处理）
+    if (avg_rtt_ == 0.0f) {
+      avg_rtt_ = static_cast<float>(rtt_);
+    } else {
+      // 使用平滑系数 0.25（相当于 4 个样本的移动平均）
+      avg_rtt_ += (static_cast<float>(rtt_) - avg_rtt_) / 4.0f;
+    }
   }
+  
+  // 更新统计信息
+  cumulative_lost_ = report_block.cumulative_lost;
+  fraction_lost_ = report_block.fraction_lost;
+  jitter_ = report_block.jitter;
+}
+
+StreamTrack::Statistics StreamTrack::GetStatistics() const {
+  Statistics stats;
+  stats.rtt_ms = rtt_;
+  stats.avg_rtt_ms = avg_rtt_;
+  stats.send_packet_count = send_packet_count_;
+  stats.send_octets = send_octets_;
+  stats.cumulative_lost = cumulative_lost_;
+  stats.fraction_lost = fraction_lost_;
+  stats.jitter = jitter_;
+  return stats;
 }
 
 void StreamTrack::ReceiveNack(NackPacket* nack_packet) {
@@ -180,9 +205,11 @@ void MediaStream::AddStreamTrack(const StreamTrack::RtpParams& params) {
   if (params.media_type == StreamTrack::RtpParams::MediaType::kVideo) {
     h264_packetizer_ = std::make_unique<H264RtpPacketizer>(
         params.ssrc, params.payload_type, params.clock_rate, this);
+    ssrc_to_media_type_[params.ssrc] = "video";
   } else if (params.media_type == StreamTrack::RtpParams::MediaType::kAudio) {
     opus_packetizer_ = std::make_unique<OpusRtpPacketizer>(
         params.ssrc, params.payload_type, params.clock_rate, this);
+    ssrc_to_media_type_[params.ssrc] = "audio";
   }
   stream_tracks_[params.ssrc] = std::make_unique<StreamTrack>(params, this);
 }
@@ -270,4 +297,18 @@ void MediaStream::OnTimerTimeout() {
 
 void MediaStream::Stop() {
   rtcp_timer_.reset();
+}
+
+std::vector<MediaStream::StreamStatistics> MediaStream::GetStreamStatistics() const {
+  std::vector<StreamStatistics> stats;
+  for (const auto& [ssrc, track] : stream_tracks_) {
+    StreamStatistics stat;
+    stat.ssrc = ssrc;
+    // 从映射中获取 media_type
+    auto it = ssrc_to_media_type_.find(ssrc);
+    stat.media_type = (it != ssrc_to_media_type_.end()) ? it->second : "unknown";
+    stat.track_stats = track->GetStatistics();
+    stats.push_back(stat);
+  }
+  return stats;
 }

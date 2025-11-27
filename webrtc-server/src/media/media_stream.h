@@ -86,10 +86,29 @@ class StreamTrack {
 
   void ReceivePacket(RtpPacket* pkt);
 
+  // 获取当前 RTT（毫秒）
+  uint64_t GetRtt() const { return rtt_; }
+  
+  // 获取平均 RTT（毫秒）
+  float GetAvgRtt() const { return avg_rtt_; }
+  
+  // 获取统计信息
+  struct Statistics {
+    uint64_t rtt_ms{0};
+    float avg_rtt_ms{0.0f};
+    uint32_t send_packet_count{0};
+    uint32_t send_octets{0};
+    uint32_t cumulative_lost{0};
+    uint8_t fraction_lost{0};
+    uint32_t jitter{0};
+  };
+  Statistics GetStatistics() const;
+
  private:
   uint32_t max_rtp_timestamp_{0};
   uint32_t max_packet_millis_{0};
   uint64_t rtt_{kDefaultRttMillis};
+  float avg_rtt_{0.0f};  // 平均 RTT（毫秒）
   std::array<std::unique_ptr<RtpStoragePacket>, kSendBufferCapacity>
       send_buffer_;
   RtpParams params_;
@@ -98,6 +117,11 @@ class StreamTrack {
   uint32_t send_packet_count_{0};
   uint32_t send_octets_{0};
   uint16_t rtx_sequence_number_{0};
+  
+  // 统计信息
+  uint32_t cumulative_lost_{0};
+  uint8_t fraction_lost_{0};
+  uint32_t jitter_{0};
 };
 
 class MediaStream : public StreamTrack::Observer,
@@ -121,6 +145,14 @@ class MediaStream : public StreamTrack::Observer,
   void ReceiveRctp(uint8_t* data, int len);
 
   void Stop();
+  
+  // 获取所有 StreamTrack 的统计信息
+  struct StreamStatistics {
+    uint32_t ssrc{0};
+    std::string media_type;  // "video" or "audio"
+    StreamTrack::Statistics track_stats;
+  };
+  std::vector<StreamStatistics> GetStreamStatistics() const;
 
  private:
   void RtpPacketSent(RtpPacket* pkt);
@@ -133,6 +165,7 @@ class MediaStream : public StreamTrack::Observer,
 
   asio::io_context& io_context_;
   std::unordered_map<uint32_t, std::unique_ptr<StreamTrack>> stream_tracks_;
+  std::unordered_map<uint32_t, std::string> ssrc_to_media_type_;  // SSRC 到 media_type 的映射
   std::unique_ptr<Timer> rtcp_timer_;
   std::unique_ptr<H264RtpPacketizer> h264_packetizer_;
   std::unique_ptr<OpusRtpPacketizer> opus_packetizer_;

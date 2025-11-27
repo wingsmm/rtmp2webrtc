@@ -94,6 +94,24 @@ uint64_t WebrtcTransportManager::GetAverageDelayMs() {
   return 0;
 }
 
+std::vector<WebrtcTransport::ConnectionStatistics> WebrtcTransportManager::GetAllConnectionStatistics() {
+  std::promise<std::vector<WebrtcTransport::ConnectionStatistics>> promise;
+  std::future<std::vector<WebrtcTransport::ConnectionStatistics>> future = promise.get_future();
+  
+  message_loop_.post([this, &promise]() {
+    std::vector<WebrtcTransport::ConnectionStatistics> stats;
+    for (const auto& transport : webrtc_transports_) {
+      stats.push_back(transport->GetConnectionStatistics());
+    }
+    promise.set_value(stats);
+  });
+  
+  if (future.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready) {
+    return future.get();
+  }
+  return {};
+}
+
 void WebrtcTransportManager::Stop() {
   work_guard_.reset();
   if (work_thread_.joinable())

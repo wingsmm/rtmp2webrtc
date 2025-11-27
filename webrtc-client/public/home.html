@@ -35,14 +35,14 @@
 
     .button-container {
       display: flex;
+      flex-direction: column;
       gap: 20px;
-      justify-content: center;
-      flex-wrap: wrap;
+      align-items: center;
     }
 
     .action-button {
-      flex: 1;
-      min-width: 180px;
+      width: 100%;
+      max-width: 300px;
       padding: 20px 30px;
       font-size: 1.1em;
       color: #333;
@@ -50,7 +50,7 @@
       background: white;
       cursor: pointer;
       text-decoration: none;
-      display: inline-block;
+      display: block;
     }
 
     .action-button:hover {

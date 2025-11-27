@@ -143,12 +143,43 @@ void SignalingSession::HandleRequest() {
       uint64_t total_rtp_packets = WebrtcTransportManager::GetInstance().GetTotalRtpPacketCount();
       uint64_t average_delay_ms = WebrtcTransportManager::GetInstance().GetAverageDelayMs();
       
+      // 获取所有连接的详细统计信息
+      auto connections = WebrtcTransportManager::GetInstance().GetAllConnectionStatistics();
+      nlohmann::json connections_json = nlohmann::json::array();
+      for (const auto& conn : connections) {
+        nlohmann::json conn_json;
+        conn_json["streamId"] = conn.stream_id;
+        conn_json["rtpPacketCount"] = conn.rtp_packet_count;
+        conn_json["averageDelayMs"] = conn.average_delay_ms;
+        conn_json["pliRequestCount"] = conn.pli_request_count;
+        conn_json["jitter"] = conn.jitter;
+        
+        // 每个 StreamTrack 的统计信息
+        nlohmann::json streams_json = nlohmann::json::array();
+        for (const auto& stream : conn.stream_stats) {
+          nlohmann::json stream_json;
+          stream_json["ssrc"] = stream.ssrc;
+          stream_json["mediaType"] = stream.media_type;
+          stream_json["rttMs"] = stream.track_stats.rtt_ms;
+          stream_json["avgRttMs"] = stream.track_stats.avg_rtt_ms;
+          stream_json["sendPacketCount"] = stream.track_stats.send_packet_count;
+          stream_json["sendOctets"] = stream.track_stats.send_octets;
+          stream_json["cumulativeLost"] = stream.track_stats.cumulative_lost;
+          stream_json["fractionLost"] = stream.track_stats.fraction_lost;
+          stream_json["jitter"] = stream.track_stats.jitter;
+          streams_json.push_back(stream_json);
+        }
+        conn_json["streams"] = streams_json;
+        connections_json.push_back(conn_json);
+      }
+      
       nlohmann::json stats_data;
       stats_data["activeStreams"] = active_streams;
       stats_data["activeClients"] = active_clients;
       stats_data["totalPackets"] = total_packets;
       stats_data["totalRtpPackets"] = total_rtp_packets;
       stats_data["averageDelayMs"] = average_delay_ms;
+      stats_data["connections"] = connections_json;
       
       response_json = webrtc_server::CreateSuccessResponse(stats_data);
     } else {

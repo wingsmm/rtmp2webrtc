@@ -101,10 +101,56 @@
     .back-link:hover {
       background: #e3f2fd;
     }
+
+    #stats {
+      border: 1px solid #ccc;
+      padding: 15px;
+      margin: 10px 0;
+      background: #f9f9f9;
+      border-radius: 4px;
+      display: none;
+    }
+
+    #stats h3 {
+      margin-top: 0;
+    }
+
+    #stats table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 10px;
+    }
+
+    #stats th, #stats td {
+      border: 1px solid #ddd;
+      padding: 8px;
+      text-align: left;
+    }
+
+    #stats th {
+      background-color: #4CAF50;
+      color: white;
+    }
+
+    #stats tr:nth-child(even) {
+      background-color: #f2f2f2;
+    }
+
+    .stats-value {
+      font-family: monospace;
+      font-weight: bold;
+    }
+
+    .header-section {
+      margin-bottom: 20px;
+    }
   </style>
 </head>
 
 <body>
+  <div class="header-section">
+    <a href="home.html" class="back-link">← 返回首页</a>
+  </div>
   <h1>拉流播放</h1>
   <p>播放 RTMP 流到 WebRTC</p>
 
@@ -123,12 +169,15 @@
   <div id="controls">
     <button id="startPlay">开始播放</button>
     <button id="stopPlay" class="stop-button" disabled>停止播放</button>
-    <br />
-    <a href="home.html" class="back-link">← 返回首页</a>
+  </div>
+  <div id="stats">
+    <h3>连接统计信息</h3>
+    <div id="globalStats"></div>
+    <div id="connectionStats"></div>
   </div>
 </body>
 <script src="js/adapter.js"></script>
-<script src="js/client.js"></script>
+<script src="js/player.js"></script>
 <script>
   var player = document.getElementById('player');
   var startPlay = document.getElementById('startPlay');
@@ -137,6 +186,10 @@
   var inputPort = document.getElementById('inputPort');
   var streamAddress = document.getElementById('streamAddress');
   var errorMessage = document.getElementById('errorMessage');
+  var statsDiv = document.getElementById('stats');
+  var globalStatsDiv = document.getElementById('globalStats');
+  var connectionStatsDiv = document.getElementById('connectionStats');
+  var statsInterval = null;
 
   function showError(response) {
     var errorText = 'Error';
@@ -203,7 +256,7 @@
     stopPlay.disabled = false;
     console.log('Frontend: Starting WebRTC connection, streamId:', streamId);
 
-    client = new WebrtcStreamClient(inputIp.value, inputPort.value);
+    client = new WebrtcPlayer(inputIp.value, inputPort.value);
     client.addEventListener("onaddstream", (e) => {
       hideError();
       console.log("Frontend: onaddstream event received, setting video srcObject");
@@ -240,8 +293,94 @@
     
     try {
       await client.connect(streamId);
+      // 开始定期获取统计信息
+      startStatsUpdate();
     } catch (error) {
       showError({ message: 'WebRTC 连接失败', detail: error.message || error });
+    }
+  }
+
+  function startStatsUpdate() {
+    statsDiv.style.display = 'block';
+    updateStats();  // 立即更新一次
+    statsInterval = setInterval(updateStats, 2000);  // 每 2 秒更新一次
+  }
+
+  function stopStatsUpdate() {
+    if (statsInterval) {
+      clearInterval(statsInterval);
+      statsInterval = null;
+    }
+    statsDiv.style.display = 'none';
+    globalStatsDiv.innerHTML = '';
+    connectionStatsDiv.innerHTML = '';
+  }
+
+  function updateStats() {
+    var statsUrl = "http://" + inputIp.value + ":" + inputPort.value + "/stats";
+    var req = new XMLHttpRequest();
+    req.open("GET", statsUrl, true);
+    req.onload = function() {
+      if (req.status === 200) {
+        try {
+          var response = JSON.parse(req.responseText);
+          if (!response.error && response.data) {
+            displayStats(response.data);
+          }
+        } catch (e) {
+          console.error('Failed to parse stats response:', e);
+        }
+      }
+    };
+    req.onerror = function() {
+      console.error('Failed to fetch stats');
+    };
+    req.send();
+  }
+
+  function displayStats(data) {
+    // 显示全局统计信息
+    var globalHtml = '<h4>全局统计</h4><table><tr><th>指标</th><th>值</th></tr>';
+    globalHtml += '<tr><td>活跃流数量</td><td class="stats-value">' + data.activeStreams + '</td></tr>';
+    globalHtml += '<tr><td>活跃客户端数量</td><td class="stats-value">' + data.activeClients + '</td></tr>';
+    globalHtml += '<tr><td>总媒体包数量</td><td class="stats-value">' + data.totalPackets + '</td></tr>';
+    globalHtml += '<tr><td>总 RTP 包数量</td><td class="stats-value">' + data.totalRtpPackets + '</td></tr>';
+    globalHtml += '<tr><td>平均延迟 (ms)</td><td class="stats-value">' + data.averageDelayMs + '</td></tr>';
+    globalHtml += '</table>';
+    globalStatsDiv.innerHTML = globalHtml;
+
+    // 显示连接统计信息
+    if (data.connections && data.connections.length > 0) {
+      var connHtml = '<h4>连接详情</h4><table>';
+      connHtml += '<tr><th>Stream ID</th><th>RTP 包数</th><th>平均延迟 (ms)</th><th>PLI 请求</th><th>Jitter</th><th>RTT (ms)</th><th>平均 RTT (ms)</th></tr>';
+      
+      for (var i = 0; i < data.connections.length; i++) {
+        var conn = data.connections[i];
+        var rtt = 'N/A';
+        var avgRtt = 'N/A';
+        
+        // 从 streams 中获取 RTT 信息（取第一个 stream 的 RTT）
+        if (conn.streams && conn.streams.length > 0) {
+          var firstStream = conn.streams[0];
+          rtt = firstStream.rttMs || 'N/A';
+          avgRtt = firstStream.avgRttMs ? firstStream.avgRttMs.toFixed(2) : 'N/A';
+        }
+        
+        connHtml += '<tr>';
+        connHtml += '<td>' + conn.streamId + '</td>';
+        connHtml += '<td class="stats-value">' + conn.rtpPacketCount + '</td>';
+        connHtml += '<td class="stats-value">' + conn.averageDelayMs + '</td>';
+        connHtml += '<td class="stats-value">' + conn.pliRequestCount + '</td>';
+        connHtml += '<td class="stats-value">' + conn.jitter + '</td>';
+        connHtml += '<td class="stats-value">' + rtt + '</td>';
+        connHtml += '<td class="stats-value">' + avgRtt + '</td>';
+        connHtml += '</tr>';
+      }
+      
+      connHtml += '</table>';
+      connectionStatsDiv.innerHTML = connHtml;
+    } else {
+      connectionStatsDiv.innerHTML = '<p>暂无连接</p>';
     }
   }
 
@@ -250,6 +389,7 @@
     hideError();
     startPlay.disabled = false;
     stopPlay.disabled = true;
+    stopStatsUpdate();  // 停止统计信息更新
     if (client) {
       console.log('Frontend: Closing WebRTC connection');
       client.close();

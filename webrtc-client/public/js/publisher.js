@@ -1,4 +1,4 @@
-// EventDispatcher 类定义（如果 client.js 已加载则不需要）
+// EventDispatcher 类定义（如果 player.js 已加载则不需要）
 if (typeof EventDispatcher === 'undefined') {
   class EventDispatcher {
     constructor() {

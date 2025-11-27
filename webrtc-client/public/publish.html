@@ -129,14 +129,125 @@
       border-color: #f44336;
       color: #c62828;
     }
+
+    #stats {
+      border: 1px solid #ccc;
+      padding: 15px;
+      margin: 10px 0;
+      background: #f9f9f9;
+      border-radius: 4px;
+      display: none;
+    }
+
+    #stats h3 {
+      margin-top: 0;
+    }
+
+    #stats table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 10px;
+    }
+
+    #stats th, #stats td {
+      border: 1px solid #ddd;
+      padding: 8px;
+      text-align: left;
+    }
+
+    #stats th {
+      background-color: #4CAF50;
+      color: white;
+    }
+
+    #stats tr:nth-child(even) {
+      background-color: #f2f2f2;
+    }
+
+    .stats-value {
+      font-family: monospace;
+      font-weight: bold;
+    }
+
+    .stats-note {
+      font-size: 12px;
+      color: #666;
+      font-style: italic;
+      margin-top: 5px;
+    }
+
+    .stats-warning {
+      color: #ff9800;
+      font-weight: bold;
+    }
+
+    .back-link {
+      margin-bottom: 10px;
+      display: inline-block;
+      color: #2196F3;
+      text-decoration: none;
+      padding: 8px 16px;
+      border: 1px solid #2196F3;
+      border-radius: 4px;
+      transition: background 0.2s;
+    }
+
+    .back-link:hover {
+      background: #e3f2fd;
+    }
+
+    .header-section {
+      margin-bottom: 20px;
+    }
+
+    .media-source-options {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin: 15px 0;
+    }
+
+    .media-source-option {
+      display: flex;
+      align-items: center;
+      padding: 10px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      cursor: pointer;
+      background: white;
+      transition: background 0.2s;
+    }
+
+    .media-source-option:hover {
+      background: #f5f5f5;
+    }
+
+    .media-source-option input[type="radio"] {
+      margin-right: 10px;
+    }
+
+    .media-source-option label {
+      cursor: pointer;
+      flex: 1;
+      margin: 0;
+    }
   </style>
 </head>
 
 <body>
-  <h1>WebRTC Screen Share Publisher</h1>
-  <p>Share your screen and stream it to RTMP server via WebRTC</p>
+  <div class="header-section">
+    <a href="home.html" class="back-link">← 返回首页</a>
+  </div>
+  <h1>WebRTC 推流发布</h1>
+  <p>选择媒体源并推流到 RTMP 服务器</p>
 
-  <video id="preview" autoplay muted></video>
+  <div id="previewContainer" style="position: relative;">
+    <video id="preview" autoplay muted></video>
+    <div id="audioOnlyIndicator" style="display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,0.7); color: white; padding: 20px; border-radius: 8px; text-align: center;">
+      <div style="font-size: 48px; margin-bottom: 10px;">🎤</div>
+      <div>仅音频模式（麦克风）</div>
+    </div>
+  </div>
 
   <div id="input">
     <label>Server IP Address:</label>
@@ -152,14 +263,33 @@
   <div id="errorMessage"></div>
   <div id="status"></div>
 
+  <div id="stats">
+    <h3>推流统计信息</h3>
+    <div id="connectionStats"></div>
+  </div>
+
   <div id="controls">
-    <!-- 屏幕共享控制区域 -->
+    <!-- 媒体源选择区域 -->
     <div class="control-section">
-      <h3>屏幕共享控制</h3>
-      <button id="startScreenShare">开始屏幕共享</button>
-      <button id="stopScreenShare" class="stop-button" disabled>停止屏幕共享</button>
+      <h3>媒体源选择</h3>
+      <div class="media-source-options">
+        <div class="media-source-option">
+          <input type="radio" id="mediaScreen" name="mediaSource" value="screen" checked>
+          <label for="mediaScreen">🖥️ 屏幕共享（视频+音频）</label>
+        </div>
+        <div class="media-source-option">
+          <input type="radio" id="mediaCamera" name="mediaSource" value="camera">
+          <label for="mediaCamera">📹 摄像头（仅视频）</label>
+        </div>
+        <div class="media-source-option">
+          <input type="radio" id="mediaMicrophone" name="mediaSource" value="microphone">
+          <label for="mediaMicrophone">🎤 麦克风（仅音频）</label>
+        </div>
+      </div>
+      <button id="startMedia">开始获取媒体</button>
+      <button id="stopMedia" class="stop-button" disabled>停止媒体</button>
       <div class="status-info">
-        <strong>状态：</strong><span id="screenShareStatus">⏸️ 未开始</span>
+        <strong>状态：</strong><span id="mediaStatus">⏸️ 未开始</span>
       </div>
     </div>
 
@@ -188,19 +318,19 @@
         <strong>录制文件：</strong><span id="recordFilePathValue"></span>
       </div>
     </div>
-
-    <a href="home.html" style="margin-top: 10px; display: inline-block; color: #2196F3; text-decoration: none; padding: 8px 16px; border: 1px solid #2196F3; border-radius: 4px;">
-      ← 返回首页
-    </a>
   </div>
 
   <script src="js/adapter.js"></script>
-  <script src="js/client.js"></script>
   <script src="js/publisher.js"></script>
   <script>
     const preview = document.getElementById('preview');
-    const startScreenShare = document.getElementById('startScreenShare');
-    const stopScreenShare = document.getElementById('stopScreenShare');
+    const previewContainer = document.getElementById('previewContainer');
+    const audioOnlyIndicator = document.getElementById('audioOnlyIndicator');
+    const mediaScreen = document.getElementById('mediaScreen');
+    const mediaCamera = document.getElementById('mediaCamera');
+    const mediaMicrophone = document.getElementById('mediaMicrophone');
+    const startMedia = document.getElementById('startMedia');
+    const stopMedia = document.getElementById('stopMedia');
     const startPublish = document.getElementById('startPublish');
     const stopPublish = document.getElementById('stopPublish');
     const inputIp = document.getElementById('inputIp');
@@ -208,7 +338,7 @@
     const rtmpUrl = document.getElementById('rtmpUrl');
     const errorMessage = document.getElementById('errorMessage');
     const status = document.getElementById('status');
-    const screenShareStatus = document.getElementById('screenShareStatus');
+    const mediaStatus = document.getElementById('mediaStatus');
     const publishStatus = document.getElementById('publishStatus');
     const pusherIdInfo = document.getElementById('pusherIdInfo');
     const pusherIdValue = document.getElementById('pusherIdValue');
@@ -219,12 +349,15 @@
     const recordFilePathValue = document.getElementById('recordFilePathValue');
 
     // 状态管理
-    let screenShareState = 'idle';  // idle, sharing, error
+    let mediaState = 'idle';        // idle, active, error
     let publishState = 'idle';      // idle, publishing, error
     let recordState = 'idle';       // idle, recording, error
     let publisher = null;
     let localStream = null;
     let currentPusherId = null;
+    let statsInterval = null;
+    const statsDiv = document.getElementById('stats');
+    const connectionStatsDiv = document.getElementById('connectionStats');
 
     function showError(response) {
       let errorText = 'Error';
@@ -261,21 +394,26 @@
       status.style.display = 'none';
     }
 
-    function updateScreenShareStatus(state) {
-      screenShareState = state;
+    function updateMediaStatus(state) {
+      mediaState = state;
       const statusText = {
         'idle': '⏸️ 未开始',
-        'sharing': '▶️ 屏幕共享中',
+        'active': '▶️ 媒体获取中',
         'error': '❌ 获取失败'
       };
-      screenShareStatus.textContent = statusText[state] || '未知';
+      mediaStatus.textContent = statusText[state] || '未知';
       
       // 更新按钮状态
-      startScreenShare.disabled = (state === 'sharing');
-      stopScreenShare.disabled = (state !== 'sharing');
+      startMedia.disabled = (state === 'active');
+      stopMedia.disabled = (state !== 'active');
       
-      // 更新推流按钮状态（推流需要屏幕共享）
-      startPublish.disabled = (state !== 'sharing' || publishState === 'publishing');
+      // 更新推流按钮状态（推流需要媒体源）
+      startPublish.disabled = (state !== 'active' || publishState === 'publishing');
+      
+      // 禁用媒体源选择（正在使用时）
+      [mediaScreen, mediaCamera, mediaMicrophone].forEach(radio => {
+        radio.disabled = (state === 'active');
+      });
     }
 
     function updatePublishStatus(state, pusherId = null) {
@@ -288,7 +426,7 @@
       publishStatus.textContent = statusText[state] || '未知';
       
       // 更新按钮状态
-      startPublish.disabled = (state === 'publishing' || screenShareState !== 'sharing');
+      startPublish.disabled = (state === 'publishing' || mediaState !== 'active');
       stopPublish.disabled = (state !== 'publishing');
       
       // 显示/隐藏 Pusher ID
@@ -333,62 +471,128 @@
     }
 
     // 事件监听
-    startScreenShare.addEventListener('click', startScreenSharing);
-    stopScreenShare.addEventListener('click', stopScreenSharing);
+    startMedia.addEventListener('click', startMediaCapture);
+    stopMedia.addEventListener('click', stopMediaCapture);
     startPublish.addEventListener('click', startPublishing);
     stopPublish.addEventListener('click', stopPublishing);
     startRecord.addEventListener('click', startRecording);
     stopRecord.addEventListener('click', stopRecording);
 
-    // 屏幕共享控制
-    async function startScreenSharing() {
+    // 媒体源选择变化时，如果正在使用媒体，提示需要重新获取
+    [mediaScreen, mediaCamera, mediaMicrophone].forEach(radio => {
+      radio.addEventListener('change', () => {
+        if (mediaState === 'active') {
+          showStatus('媒体源已更改，请先停止当前媒体，然后重新获取', 'info');
+        }
+      });
+    });
+
+    // 媒体获取控制
+    async function startMediaCapture() {
       hideError();
       hideStatus();
-      showStatus('正在请求屏幕共享权限...', 'info');
-      updateScreenShareStatus('idle');
+      
+      // 获取选中的媒体源类型
+      const selectedSource = document.querySelector('input[name="mediaSource"]:checked').value;
+      let statusMessage = '';
+      let constraints = {};
 
       try {
-        // 获取屏幕共享流
-        localStream = await navigator.mediaDevices.getDisplayMedia({
-          video: {
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
-            frameRate: { ideal: 30 }
-          },
-          audio: true  // 同时捕获系统音频（如果支持）
-        });
+        if (selectedSource === 'screen') {
+          // 屏幕共享
+          statusMessage = '正在请求屏幕共享权限...';
+          showStatus(statusMessage, 'info');
+          updateMediaStatus('idle');
+          
+          localStream = await navigator.mediaDevices.getDisplayMedia({
+            video: {
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              frameRate: { ideal: 30 }
+            },
+            audio: true  // 同时捕获系统音频（如果支持）
+          });
+          statusMessage = '屏幕共享已开始，可以开始推流';
+        } else if (selectedSource === 'camera') {
+          // 摄像头（仅视频）
+          statusMessage = '正在请求摄像头权限...';
+          showStatus(statusMessage, 'info');
+          updateMediaStatus('idle');
+          
+          localStream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              frameRate: { ideal: 30 }
+            },
+            audio: false
+          });
+          statusMessage = '摄像头已开启，可以开始推流';
+        } else if (selectedSource === 'microphone') {
+          // 麦克风（仅音频）
+          statusMessage = '正在请求麦克风权限...';
+          showStatus(statusMessage, 'info');
+          updateMediaStatus('idle');
+          
+          localStream = await navigator.mediaDevices.getUserMedia({
+            video: false,
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true
+            }
+          });
+          statusMessage = '麦克风已开启，可以开始推流';
+        }
 
-        console.log('Screen share stream obtained:', localStream);
+        console.log('Media stream obtained:', localStream);
         console.log('Tracks:', localStream.getTracks());
 
-        // 显示预览
-        preview.srcObject = localStream;
-        showStatus('屏幕共享已开始，可以开始推流', 'success');
-        updateScreenShareStatus('sharing');
+        // 显示预览（如果有视频轨道）
+        const videoTracks = localStream.getVideoTracks();
+        if (videoTracks.length > 0) {
+          preview.srcObject = localStream;
+          preview.muted = true;  // 预览时静音，避免回音
+          audioOnlyIndicator.style.display = 'none';
+        } else {
+          preview.srcObject = null;
+          audioOnlyIndicator.style.display = 'block';
+        }
 
-        // 监听停止事件（用户点击停止共享）
-        localStream.getVideoTracks()[0].addEventListener('ended', () => {
-          console.log('Screen share ended by user');
-          stopScreenSharing();
+        showStatus(statusMessage, 'success');
+        updateMediaStatus('active');
+
+        // 监听轨道停止事件
+        localStream.getTracks().forEach(track => {
+          track.addEventListener('ended', () => {
+            console.log('Track ended:', track.kind, track.id);
+            stopMediaCapture();
+          });
         });
         
       } catch (error) {
-        console.error('Failed to start screen share:', error);
+        console.error('Failed to start media capture:', error);
+        const errorMessages = {
+          'screen': '屏幕共享启动失败',
+          'camera': '摄像头启动失败',
+          'microphone': '麦克风启动失败'
+        };
         showError({ 
-          message: '屏幕共享启动失败', 
+          message: errorMessages[selectedSource] || '媒体获取失败', 
           detail: error.message || error.toString() 
         });
-        updateScreenShareStatus('error');
+        updateMediaStatus('error');
         if (localStream) {
           localStream.getTracks().forEach(track => track.stop());
           localStream = null;
         }
         preview.srcObject = null;
+        audioOnlyIndicator.style.display = 'none';
       }
     }
 
-    function stopScreenSharing() {
-      console.log('Stop screen sharing');
+    function stopMediaCapture() {
+      console.log('Stop media capture');
       hideError();
       hideStatus();
       
@@ -407,8 +611,15 @@
       }
 
       preview.srcObject = null;
-      updateScreenShareStatus('idle');
-      showStatus('屏幕共享已停止', 'info');
+      audioOnlyIndicator.style.display = 'none';
+      updateMediaStatus('idle');
+      
+      // 重新启用媒体源选择
+      [mediaScreen, mediaCamera, mediaMicrophone].forEach(radio => {
+        radio.disabled = false;
+      });
+      
+      showStatus('媒体已停止', 'info');
     }
 
     // 推流控制
@@ -419,7 +630,7 @@
       }
 
       if (!localStream) {
-        showError({ message: '请先开始屏幕共享' });
+        showError({ message: '请先获取媒体源（屏幕共享/摄像头/麦克风）' });
         return;
       }
 
@@ -435,6 +646,8 @@
           const pusherId = e.data?.pusherId || 'N/A';
           showStatus('推流已开始！Pusher ID: ' + pusherId, 'success');
           updatePublishStatus('publishing', pusherId);
+          // 开始定期获取统计信息
+          startStatsUpdate();
         });
 
         publisher.addEventListener('onerror', (e) => {
@@ -472,6 +685,156 @@
 
       updatePublishStatus('idle');
       showStatus('推流已停止（屏幕共享继续）', 'info');
+      // 停止统计信息更新
+      stopStatsUpdate();
+    }
+
+    // 统计信息更新
+    function startStatsUpdate() {
+      statsDiv.style.display = 'block';
+      updateStats();  // 立即更新一次
+      statsInterval = setInterval(updateStats, 2000);  // 每 2 秒更新一次
+    }
+
+    function stopStatsUpdate() {
+      if (statsInterval) {
+        clearInterval(statsInterval);
+        statsInterval = null;
+      }
+      statsDiv.style.display = 'none';
+      connectionStatsDiv.innerHTML = '';
+    }
+
+    function updateStats() {
+      const statsUrl = `http://${inputIp.value}:${inputPort.value}/stats`;
+      const req = new XMLHttpRequest();
+      req.open("GET", statsUrl, true);
+      req.onload = function() {
+        if (req.status === 200) {
+          try {
+            const response = JSON.parse(req.responseText);
+            if (!response.error && response.data) {
+              displayStats(response.data);
+            }
+          } catch (e) {
+            console.error('Failed to parse stats response:', e);
+          }
+        }
+      };
+      req.onerror = function() {
+        console.error('Failed to fetch stats');
+      };
+      req.send();
+    }
+
+    function displayStats(data) {
+      // 查找当前推流连接（通过 pusherId 匹配 streamId，或显示所有连接）
+      let targetConn = null;
+      if (data.connections && data.connections.length > 0) {
+        // 优先匹配 pusherId 和 streamId（如果相同）
+        if (currentPusherId) {
+          targetConn = data.connections.find(conn => conn.streamId === currentPusherId);
+        }
+        // 如果没找到匹配的，且只有一个连接，就显示它
+        if (!targetConn && data.connections.length === 1) {
+          targetConn = data.connections[0];
+        }
+      }
+
+      if (targetConn) {
+        let connHtml = '<h4>当前推流连接统计</h4>';
+        connHtml += '<p class="stats-note">Stream ID: ' + targetConn.streamId + '</p>';
+        connHtml += '<table>';
+        connHtml += '<tr><th>指标</th><th>值</th><th>说明</th></tr>';
+
+        // 发送包数
+        let sendPacketCount = 0;
+        let fractionLost = 0;
+        let jitter = 0;
+        let avgDelay = targetConn.averageDelayMs || 0;
+        let rtt = 'N/A';
+        let avgRtt = 'N/A';
+
+        // 从 streams 中获取统计信息（合并所有 stream）
+        if (targetConn.streams && targetConn.streams.length > 0) {
+          for (let i = 0; i < targetConn.streams.length; i++) {
+            const stream = targetConn.streams[i];
+            sendPacketCount += stream.sendPacketCount || 0;
+            // 取最大的丢包率
+            if (stream.fractionLost !== undefined && stream.fractionLost > fractionLost) {
+              fractionLost = stream.fractionLost;
+            }
+            // 取最大的 Jitter
+            if (stream.jitter !== undefined && stream.jitter > jitter) {
+              jitter = stream.jitter;
+            }
+            // RTT 取第一个非零值
+            if (rtt === 'N/A' && stream.rttMs !== undefined && stream.rttMs > 0) {
+              rtt = stream.rttMs;
+            }
+            if (avgRtt === 'N/A' && stream.avgRttMs !== undefined && stream.avgRttMs > 0) {
+              avgRtt = stream.avgRttMs.toFixed(2);
+            }
+          }
+        }
+
+        // 发送包数
+        connHtml += '<tr>';
+        connHtml += '<td>发送包数</td>';
+        connHtml += '<td class="stats-value">' + sendPacketCount + '</td>';
+        connHtml += '<td class="stats-note">从推流开始累计发送的 RTP 包数量</td>';
+        connHtml += '</tr>';
+
+        // 丢包率
+        const lossPercent = (fractionLost * 100 / 256).toFixed(2);
+        connHtml += '<tr>';
+        connHtml += '<td>丢包率</td>';
+        connHtml += '<td class="stats-value">' + lossPercent + '%</td>';
+        connHtml += '<td class="stats-note">服务器接收到的丢包比例（0-100%）</td>';
+        connHtml += '</tr>';
+
+        // Jitter
+        connHtml += '<tr>';
+        connHtml += '<td>Jitter</td>';
+        connHtml += '<td class="stats-value">' + jitter + '</td>';
+        connHtml += '<td class="stats-note">RTP 包到达时间抖动（单位：时间戳单位）</td>';
+        connHtml += '</tr>';
+
+        // 平均延迟
+        connHtml += '<tr>';
+        connHtml += '<td>平均延迟</td>';
+        connHtml += '<td class="stats-value">' + avgDelay + ' ms</td>';
+        connHtml += '<td class="stats-note">RTP 包从发送到接收的平均延迟</td>';
+        connHtml += '</tr>';
+
+        // RTT（标注说明为什么不合适）
+        connHtml += '<tr>';
+        connHtml += '<td>RTT (往返时延)</td>';
+        connHtml += '<td class="stats-value">' + rtt + ' ms</td>';
+        connHtml += '<td class="stats-note stats-warning">⚠️ 推流场景中参考价值有限：RTT 反映浏览器到服务器的往返延迟，但推流端更应关注发送质量（发送包数、丢包率）而非往返延迟。浏览器可通过 getStats() 获取更详细的本地发送统计。</td>';
+        connHtml += '</tr>';
+
+        // 平均 RTT
+        connHtml += '<tr>';
+        connHtml += '<td>平均 RTT</td>';
+        connHtml += '<td class="stats-value">' + avgRtt + ' ms</td>';
+        connHtml += '<td class="stats-note stats-warning">⚠️ 同上，主要用于服务器端监控，对推流端参考价值有限</td>';
+        connHtml += '</tr>';
+
+        connHtml += '</table>';
+
+        // 添加详细说明
+        connHtml += '<div class="stats-note" style="margin-top: 15px; padding: 10px; background: #fff3cd; border: 1px solid #ffc107; border-radius: 4px;">';
+        connHtml += '<strong>关于 RTT 在推流场景中的说明：</strong><br>';
+        connHtml += '在推流场景中，服务器是接收端，浏览器是发送端。RTT 反映的是浏览器到服务器的往返时延，主要用于服务器端监控网络质量。';
+        connHtml += '对推流端（浏览器）来说，更应关注：<strong>发送包数、丢包率、Jitter、平均延迟</strong>等发送质量指标。';
+        connHtml += 'RTT 对推流端的参考价值有限，因为推流端更关心"发送是否成功"而非"往返延迟"。';
+        connHtml += '</div>';
+
+        connectionStatsDiv.innerHTML = connHtml;
+      } else {
+        connectionStatsDiv.innerHTML = '<p class="stats-note">暂无推流连接统计信息</p>';
+      }
     }
 
     // 录制控制

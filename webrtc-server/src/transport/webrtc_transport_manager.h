@@ -48,6 +48,12 @@ class WebrtcTransportManager {
    */
   uint64_t GetAverageDelayMs();
   
+  /**
+   * @brief Get detailed statistics for all connections.
+   * @return Vector of connection statistics.
+   */
+  std::vector<WebrtcTransport::ConnectionStatistics> GetAllConnectionStatistics();
+  
  private:  
   // 私有构造函数，确保单例模式  
   WebrtcTransportManager();  

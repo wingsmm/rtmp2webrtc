@@ -873,6 +873,12 @@ void WebrtcTransport::ProcessUdpDataInOwnThread(uint8_t* data,
       uint32_t timestamp = LoadUInt32BE(data + 4);
       uint32_t ssrc = LoadUInt32BE(data + 8);
       
+      // 计算 Jitter（接收端）
+      // H.264: 90000 Hz, Opus: 48000 Hz
+      uint32_t clock_rate = (payload_type >= 96 && payload_type <= 127) ? 90000 : 48000;
+      int64_t recv_time_ms = TimeMillis();
+      CalculateJitter(timestamp, clock_rate, recv_time_ms);
+      
       // 日志已优化：只在首次包或异常情况记录
       if (rtp_packet_count == 1) {
         spdlog::info("WebrtcTransport: First RTP packet received, payload_type: {}, ssrc: {}", 
@@ -1404,6 +1410,59 @@ void WebrtcTransport::OnRtpPacketLost(uint16_t seq_num) {
   
   // TODO: 发送 PLI 请求关键帧（需要实现 RTCP PLI 包发送）
   // 参考：docs/webrtc2rtmp实现文档.md - 问题解决记录 - 问题 1
+}
+
+// Jitter 计算（接收端）
+// 参考：RFC 3550 Section 6.4.1
+void WebrtcTransport::CalculateJitter(uint32_t rtp_timestamp, uint32_t clock_rate, int64_t recv_time_ms) {
+  if (last_pkt_recv_time_ms_ == 0 || last_rtp_timestamp_ == 0) {
+    // 第一个包，初始化
+    last_pkt_recv_time_ms_ = recv_time_ms;
+    last_rtp_timestamp_ = rtp_timestamp;
+    return;
+  }
+  
+  // 计算接收时间差（毫秒）
+  int64_t receive_diff_ms = recv_time_ms - last_pkt_recv_time_ms_;
+  
+  // 将接收时间差转换为 RTP timestamp 单位（采样点）
+  uint32_t receive_diff_rtp = static_cast<uint32_t>((receive_diff_ms * clock_rate) / 1000);
+  
+  // 计算 RTP timestamp 差
+  uint32_t rtp_diff = rtp_timestamp - last_rtp_timestamp_;
+  
+  // 计算时间差（采样点）：D(i,j) = (Rj - Ri) - (Sj - Si)
+  int32_t time_diff_samples = static_cast<int32_t>(receive_diff_rtp) - static_cast<int32_t>(rtp_diff);
+  time_diff_samples = std::abs(time_diff_samples);
+  
+  // 过滤异常值（超过 5 秒的差异认为是异常）
+  const uint32_t kMaxDiffSamples = clock_rate * 5;  // 5 秒
+  if (time_diff_samples < static_cast<int32_t>(kMaxDiffSamples)) {
+    // J(i) = J(i-1) + (|D(i-1,i)| - J(i-1))/16
+    // 使用 Q4 格式（jitter_q4_ 是采样点 * 16）
+    int32_t jitter_diff_q4 = (time_diff_samples << 4) - static_cast<int32_t>(jitter_q4_);
+    jitter_q4_ += ((jitter_diff_q4 + 8) >> 4);  // 四舍五入
+  }
+  
+  // 更新状态
+  last_pkt_recv_time_ms_ = recv_time_ms;
+  last_rtp_timestamp_ = rtp_timestamp;
+}
+
+WebrtcTransport::ConnectionStatistics WebrtcTransport::GetConnectionStatistics() const {
+  ConnectionStatistics stats;
+  stats.stream_id = stream_id_;
+  stats.rtp_packet_count = GetRtpPacketCount();
+  stats.average_delay_ms = GetAverageDelayMs();
+  stats.pli_request_count = GetPliRequestCount();
+  stats.jitter = GetJitter();
+  
+  // 获取 MediaStream 的统计信息
+  if (media_stream_) {
+    stats.stream_stats = media_stream_->GetStreamStatistics();
+  }
+  
+  return stats;
 }
 
 // Timer::Listener 接口实现
