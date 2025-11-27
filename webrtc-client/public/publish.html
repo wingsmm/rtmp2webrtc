@@ -754,6 +754,7 @@
         let avgDelay = targetConn.averageDelayMs || 0;
         let rtt = 'N/A';
         let avgRtt = 'N/A';
+        let rembBitrate = 'N/A';
 
         // 从 streams 中获取统计信息（合并所有 stream）
         if (targetConn.streams && targetConn.streams.length > 0) {
@@ -774,6 +775,14 @@
             }
             if (avgRtt === 'N/A' && stream.avgRttMs !== undefined && stream.avgRttMs > 0) {
               avgRtt = stream.avgRttMs.toFixed(2);
+            }
+            // REMB 码率取第一个非零值
+            if (rembBitrate === 'N/A' && stream.rembBitrateBps !== undefined && stream.rembBitrateBps > 0) {
+              if (stream.rembBitrateBps >= 1000000) {
+                rembBitrate = (stream.rembBitrateBps / 1000000).toFixed(2) + ' Mbps';
+              } else {
+                rembBitrate = (stream.rembBitrateBps / 1000).toFixed(0) + ' Kbps';
+              }
             }
           }
         }
@@ -819,6 +828,13 @@
         connHtml += '<td>平均 RTT</td>';
         connHtml += '<td class="stats-value">' + avgRtt + ' ms</td>';
         connHtml += '<td class="stats-note stats-warning">⚠️ 同上，主要用于服务器端监控，对推流端参考价值有限</td>';
+        connHtml += '</tr>';
+
+        // REMB 码率
+        connHtml += '<tr>';
+        connHtml += '<td>REMB 码率</td>';
+        connHtml += '<td class="stats-value">' + rembBitrate + '</td>';
+        connHtml += '<td class="stats-note">浏览器估计的最大接收码率（Receiver Estimated Maximum Bitrate）</td>';
         connHtml += '</tr>';
 
         connHtml += '</table>';

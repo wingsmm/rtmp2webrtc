@@ -101,8 +101,12 @@ class StreamTrack {
     uint32_t cumulative_lost{0};
     uint8_t fraction_lost{0};
     uint32_t jitter{0};
+    uint64_t remb_bitrate_bps{0};  // REMB 估计的码率（bps）
   };
   Statistics GetStatistics() const;
+  
+  // 接收 REMB 码率更新
+  void ReceiveRemb(uint64_t bitrate_bps);
 
  private:
   uint32_t max_rtp_timestamp_{0};
@@ -122,6 +126,7 @@ class StreamTrack {
   uint32_t cumulative_lost_{0};
   uint8_t fraction_lost_{0};
   uint32_t jitter_{0};
+  uint64_t remb_bitrate_bps_{0};  // REMB 估计的码率（bps）
 };
 
 class MediaStream : public StreamTrack::Observer,

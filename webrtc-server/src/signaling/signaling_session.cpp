@@ -167,6 +167,7 @@ void SignalingSession::HandleRequest() {
           stream_json["cumulativeLost"] = stream.track_stats.cumulative_lost;
           stream_json["fractionLost"] = stream.track_stats.fraction_lost;
           stream_json["jitter"] = stream.track_stats.jitter;
+          stream_json["rembBitrateBps"] = stream.track_stats.remb_bitrate_bps;
           streams_json.push_back(stream_json);
         }
         conn_json["streams"] = streams_json;

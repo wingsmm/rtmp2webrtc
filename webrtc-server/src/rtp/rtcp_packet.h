@@ -163,6 +163,60 @@ class NackPacket : public RtpfbPacket {
   std::vector<uint16_t> packet_lost_sequence_numbers_;
 };
 
+// RFC 4585, Section 6.1: Payload-Specific Feedback format.
+//
+// Common packet format (same as RTPFB):
+//
+//    0                   1                   2                   3
+//    0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
+//   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+//   |V=2|P|   FMT   |       PT      |          length               |
+//   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+// 0 |                  SSRC of packet sender                        |
+//   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+// 4 |                  SSRC of media source                         |
+//   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+//   :            Feedback Control Information (FCI)                 :
+//   :                                                               :
+class PsfbPacket : public RtcpPacket {
+ public:
+  bool Parse(ByteReader* byte_reader) override;
+  uint32_t GetSenderSsrc() const;
+  uint32_t GetMediaSsrc() const;
+
+ protected:
+  static constexpr size_t kCommonFeedbackLength = 8;
+  bool ParseCommonFeedback(ByteReader* byte_reader);
+  uint32_t sender_ssrc_{0};
+  uint32_t media_ssrc_{0};
+};
+
+// RFC 5104, Section 6.2.7: REMB (Receiver Estimated Maximum Bitrate)
+//
+// FCI format:
+//    0                   1                   2                   3
+//    0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
+//   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+//   |  Unique identifier 'R' 'E' 'M' 'B'                            |
+//   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+//   |  Num SSRC     | BR Exp    |  BR Mantissa                      |
+//   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+//   |   SSRC feedback                                               |
+//   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+//   |  ...                                                          |
+class RembPacket : public PsfbPacket {
+ public:
+  bool Parse(ByteReader* byte_reader) override;
+  uint64_t GetBitrate() const;
+  std::vector<uint32_t> GetSsrcs() const;
+
+ private:
+  static constexpr uint32_t kRembIdentifier = 0x52454D42;  // "REMB"
+  static constexpr size_t kRembBlockLength = 8;  // 4 (identifier) + 4 (num_ssrc + br_exp + br_mantissa)
+  uint64_t bitrate_{0};
+  std::vector<uint32_t> ssrcs_;
+};
+
 class RtcpCompound {
  public:
   ~RtcpCompound();

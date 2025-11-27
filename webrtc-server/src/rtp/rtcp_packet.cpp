@@ -244,6 +244,103 @@ bool NackPacket::Parse(ByteReader* byte_reader) {
   return true;
 }
 
+bool PsfbPacket::ParseCommonFeedback(ByteReader* byte_reader) {
+  if (!byte_reader->ReadUInt32(&sender_ssrc_))
+    return false;
+  if (!byte_reader->ReadUInt32(&media_ssrc_))
+    return false;
+  return true;
+}
+
+uint32_t PsfbPacket::GetSenderSsrc() const {
+  return sender_ssrc_;
+}
+
+uint32_t PsfbPacket::GetMediaSsrc() const {
+  return media_ssrc_;
+}
+
+bool PsfbPacket::Parse(ByteReader* byte_reader) {
+  if (!ParseCommonHeader(byte_reader))
+    return false;
+  if (!ParseCommonFeedback(byte_reader))
+    return false;
+  int payload_len = header_.length * 4;
+  if (!byte_reader->Consume(payload_len - kCommonFeedbackLength))
+    return false;
+  return true;
+}
+
+bool RembPacket::Parse(ByteReader* byte_reader) {
+  if (!ParseCommonHeader(byte_reader))
+    return false;
+  if (!ParseCommonFeedback(byte_reader))
+    return false;
+
+  // 读取 REMB 标识符（4 字节）
+  uint32_t identifier = 0;
+  if (!byte_reader->ReadUInt32(&identifier))
+    return false;
+  
+  if (identifier != kRembIdentifier) {
+    spdlog::warn("RembPacket: Invalid REMB identifier, expected 0x{:08X}, got 0x{:08X}",
+                 kRembIdentifier, identifier);
+    return false;
+  }
+
+  // 读取 Num SSRC (1 字节)
+  uint8_t num_ssrc = 0;
+  if (!byte_reader->ReadUInt8(&num_ssrc))
+    return false;
+
+  // 读取 BR Exp (高 6 位) 和 BR Mantissa (低 18 位)
+  // 格式：| BR Exp (6 bits) | BR Mantissa (18 bits) |
+  uint8_t br_exp_mantissa_high = 0;
+  uint16_t br_mantissa_low = 0;
+  if (!byte_reader->ReadUInt8(&br_exp_mantissa_high))
+    return false;
+  if (!byte_reader->ReadUInt16(&br_mantissa_low))
+    return false;
+
+  // 解析码率：bitrate = mantissa * 2^exponent
+  // BR Exp 的高 6 位是 exponent，低 2 位是 mantissa 的高 2 位
+  uint8_t exponent = br_exp_mantissa_high >> 2;
+  uint32_t mantissa = ((static_cast<uint32_t>(br_exp_mantissa_high) & 0x03) << 16) | br_mantissa_low;
+  
+  // 计算码率，检查溢出
+  if (exponent > 46) {  // 2^46 * 0x3FFFF 会溢出 uint64_t
+    spdlog::warn("RembPacket: Exponent too large: {}", exponent);
+    return false;
+  }
+  
+  bitrate_ = static_cast<uint64_t>(mantissa) << exponent;
+  
+  // 验证计算是否正确（防止溢出）
+  if (exponent > 0 && (bitrate_ >> exponent) != mantissa) {
+    spdlog::warn("RembPacket: Bitrate calculation overflow");
+    return false;
+  }
+
+  // 读取 SSRC 列表
+  ssrcs_.clear();
+  for (uint8_t i = 0; i < num_ssrc; ++i) {
+    uint32_t ssrc = 0;
+    if (!byte_reader->ReadUInt32(&ssrc))
+      return false;
+    ssrcs_.push_back(ssrc);
+  }
+
+  return true;
+}
+
+uint64_t RembPacket::GetBitrate() const {
+  return bitrate_;
+}
+
+std::vector<uint32_t> RembPacket::GetSsrcs() const {
+  return ssrcs_;
+}
+
 bool RtcpCompound::Parse(uint8_t* data, int size) {
   ByteReader byte_reader(data, size);
 
@@ -259,6 +356,14 @@ bool RtcpCompound::Parse(uint8_t* data, int size) {
 
       // if(15 == header->count_or_format)
       // spdlog::info("Incomming TWCC packet.");
+    } else if (header->packet_type == kRtcpTypePsfb) {
+      // PSFB (Payload-Specific Feedback)
+      if (15 == header->count_or_format) {
+        // Format 15: Application layer FB message (REMB)
+        packet = new RembPacket;
+      } else {
+        packet = new PsfbPacket;
+      }
     } else if (header->packet_type == kRtcpTypeRr) {
       packet = new ReceiverReportPacket;
     } else {

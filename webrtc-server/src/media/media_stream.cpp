@@ -144,7 +144,12 @@ StreamTrack::Statistics StreamTrack::GetStatistics() const {
   stats.cumulative_lost = cumulative_lost_;
   stats.fraction_lost = fraction_lost_;
   stats.jitter = jitter_;
+  stats.remb_bitrate_bps = remb_bitrate_bps_;
   return stats;
+}
+
+void StreamTrack::ReceiveRemb(uint64_t bitrate_bps) {
+  remb_bitrate_bps_ = bitrate_bps;
 }
 
 void StreamTrack::ReceiveNack(NackPacket* nack_packet) {
@@ -241,6 +246,37 @@ void MediaStream::ReceiveRctp(uint8_t* data, int len) {
         // spdlog::debug("twcc .....");
       } else {
         spdlog::debug("fb format = {}", p->Format());
+      }
+    } else if (p->Type() == kRtcpTypePsfb) {
+      // PSFB (Payload-Specific Feedback)
+      if (p->Format() == 15) {
+        // Format 15: Application layer FB message (REMB)
+        RembPacket* remb_packet = dynamic_cast<RembPacket*>(p);
+        if (remb_packet) {
+          uint64_t bitrate = remb_packet->GetBitrate();
+          auto ssrcs = remb_packet->GetSsrcs();
+          spdlog::debug("MediaStream: Received REMB packet - bitrate: {} bps, ssrcs: {}", 
+                       bitrate, ssrcs.size());
+          
+          // 更新对应 StreamTrack 的 REMB 码率
+          for (uint32_t ssrc : ssrcs) {
+            auto stream_iter = stream_tracks_.find(ssrc);
+            if (stream_iter != stream_tracks_.end()) {
+              stream_iter->second->ReceiveRemb(bitrate);
+              spdlog::debug("MediaStream: Updated REMB bitrate for SSRC {}: {} bps", ssrc, bitrate);
+            }
+          }
+          
+          // 如果没有指定 SSRC，更新所有 StreamTrack（向后兼容）
+          if (ssrcs.empty()) {
+            for (auto& [ssrc, track] : stream_tracks_) {
+              track->ReceiveRemb(bitrate);
+            }
+            spdlog::debug("MediaStream: Updated REMB bitrate for all tracks: {} bps", bitrate);
+          }
+        }
+      } else {
+        spdlog::debug("MediaStream: PSFB format = {}", p->Format());
       }
     } else if (p->Type() == kRtcpTypeRr) {
       ReceiverReportPacket* rr_packet = dynamic_cast<ReceiverReportPacket*>(p);

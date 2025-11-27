@@ -352,18 +352,27 @@
     // 显示连接统计信息
     if (data.connections && data.connections.length > 0) {
       var connHtml = '<h4>连接详情</h4><table>';
-      connHtml += '<tr><th>Stream ID</th><th>RTP 包数</th><th>平均延迟 (ms)</th><th>PLI 请求</th><th>Jitter</th><th>RTT (ms)</th><th>平均 RTT (ms)</th></tr>';
+      connHtml += '<tr><th>Stream ID</th><th>RTP 包数</th><th>平均延迟 (ms)</th><th>PLI 请求</th><th>Jitter</th><th>RTT (ms)</th><th>平均 RTT (ms)</th><th>REMB 码率</th></tr>';
       
       for (var i = 0; i < data.connections.length; i++) {
         var conn = data.connections[i];
         var rtt = 'N/A';
         var avgRtt = 'N/A';
+        var rembBitrate = 'N/A';
         
-        // 从 streams 中获取 RTT 信息（取第一个 stream 的 RTT）
+        // 从 streams 中获取 RTT 和 REMB 信息（取第一个 stream）
         if (conn.streams && conn.streams.length > 0) {
           var firstStream = conn.streams[0];
           rtt = firstStream.rttMs || 'N/A';
           avgRtt = firstStream.avgRttMs ? firstStream.avgRttMs.toFixed(2) : 'N/A';
+          if (firstStream.rembBitrateBps && firstStream.rembBitrateBps > 0) {
+            // 转换为更易读的格式（Kbps 或 Mbps）
+            if (firstStream.rembBitrateBps >= 1000000) {
+              rembBitrate = (firstStream.rembBitrateBps / 1000000).toFixed(2) + ' Mbps';
+            } else {
+              rembBitrate = (firstStream.rembBitrateBps / 1000).toFixed(0) + ' Kbps';
+            }
+          }
         }
         
         connHtml += '<tr>';
@@ -374,6 +383,7 @@
         connHtml += '<td class="stats-value">' + conn.jitter + '</td>';
         connHtml += '<td class="stats-value">' + rtt + '</td>';
         connHtml += '<td class="stats-value">' + avgRtt + '</td>';
+        connHtml += '<td class="stats-value">' + rembBitrate + '</td>';
         connHtml += '</tr>';
       }
       
