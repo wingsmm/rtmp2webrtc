@@ -1,7 +1,7 @@
 const express = require('express');  
 const path = require('path'); // 引入path模块来处理文件路径  
 const app = express();  
-const PORT = process.env.PORT || 3000;  
+const PORT = process.env.PORT || 8081;  
   
 // 设置静态文件目录  
 app.use(express.static('public'));  

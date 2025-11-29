@@ -84,9 +84,14 @@ bool RtmpPuller::Open(std::string_view url) {
     }
   }
 
-  if (video_index_ == -1 || audio_index_ == -1) {
-    spdlog::error("Now only streams with audio and video are supported.");
+  if (video_index_ == -1) {
+    spdlog::error("Stream must contain video track.");
     return false;
+  }
+  
+  // 音频是可选的，如果没有音频，audio_index_ 保持为 -1
+  if (audio_index_ == -1) {
+    spdlog::info("Stream contains only video (no audio track).");
   }
 
   if (av_bsf_list_parse_str("h264_mp4toannexb,dump_extra=freq=keyframe", &bit_stream_filter_) < 0)
