@@ -43,7 +43,7 @@ class WebrtcStreamClient extends EventDispatcher {
   }
 
   /**
-   * 
+   * 连接到 RTMP 拉流源（webrtc2rtmp）
    * @param {*} streamId 
    */
   async connect(streamId) {
@@ -74,6 +74,92 @@ class WebrtcStreamClient extends EventDispatcher {
       console.error("Frontend: WebRTC connection failed", res);
       super.dispatchEvent({ type: "onerror", data: res });
       throw new Error(res.message || 'WebRTC connection failed');
+    }
+  }
+
+  /**
+   * 连接到 WebRTC 媒体源（webrtc2webrtc 拉流端）
+   * @param {*} streamId 
+   */
+  async connectRelay(streamId) {
+    console.log("Frontend: WebRTC relay client connecting, streamId:", streamId);
+    this.pc = new RTCPeerConnection(null);
+    
+    // 设置事件监听器（在创建 offer 之前设置，以便捕获所有状态变化）
+    // 使用 ontrack（现代浏览器推荐）和 onaddstream（兼容旧浏览器）
+    this.pc.ontrack = (event) => {
+      console.log("WebRTC: ontrack event triggered, track:", event.track);
+      if (event.streams && event.streams.length > 0) {
+        const stream = event.streams[0];
+        console.log("WebRTC: ontrack stream:", stream);
+        this._onaddstream({ stream: stream });
+      } else {
+        // 如果没有 streams，创建一个新的 MediaStream
+        const stream = new MediaStream([event.track]);
+        console.log("WebRTC: ontrack created new stream:", stream);
+        this._onaddstream({ stream: stream });
+      }
+    };
+    this.pc.onaddstream = this._onaddstream.bind(this);  // 保留作为兼容
+    
+    // 监听 ICE candidate（服务器端使用 ICE Lite，不需要发送 candidate，但需要监听状态）
+    this.pc.onicecandidate = (event) => {
+      if (event.candidate) {
+        console.log("WebRTC: ICE candidate:", event.candidate.candidate);
+        // 服务器端使用 ICE Lite，不需要发送 candidate
+      } else {
+        console.log("WebRTC: ICE gathering complete");
+      }
+    };
+    
+    // 监听连接状态变化
+    this.pc.onconnectionstatechange = () => {
+      console.log("WebRTC: connectionState changed to:", this.pc.connectionState);
+      if (this.pc.connectionState === 'failed' || this.pc.connectionState === 'disconnected') {
+        console.error("WebRTC: Connection failed or disconnected");
+        super.dispatchEvent({ 
+          type: "onerror", 
+          data: { message: 'WebRTC connection ' + this.pc.connectionState } 
+        });
+      }
+    };
+    
+    // 监听 ICE 连接状态变化
+    this.pc.oniceconnectionstatechange = () => {
+      console.log("WebRTC: iceConnectionState changed to:", this.pc.iceConnectionState);
+      if (this.pc.iceConnectionState === 'failed') {
+        console.error("WebRTC: ICE connection failed");
+        super.dispatchEvent({ 
+          type: "onerror", 
+          data: { message: 'ICE connection failed' } 
+        });
+      }
+    };
+    
+    this.pc.addTransceiver("video", { direction: "recvonly" });
+    this.pc.addTransceiver("audio", { direction: "recvonly" });
+    const offer = await this.pc.createOffer();
+    await this.pc.setLocalDescription(offer);
+    console.log("Frontend: WebRTC relay offer created, sending to server");
+
+    var addr = "http://" + this.signallingServerIp + ":" + this.signallingServerPort + "/relay/play";
+    let res;
+    try {
+      res = await this._makeAjaxCall('POST', { streamId: streamId, offer: offer.sdp }, addr);
+    } catch (error) {
+      const errorMsg = { message: 'Network error', detail: 'Failed to connect to server' };
+      super.dispatchEvent({ type: "onerror", data: errorMsg });
+      throw error;
+    }
+
+    if (!res.error) {
+      console.log("Frontend: WebRTC relay connection established successfully");
+      var answer = res.data ? res.data.answer : res.answer;
+      await this._gotAnswer(answer);
+    } else {
+      console.error("Frontend: WebRTC relay connection failed", res);
+      super.dispatchEvent({ type: "onerror", data: res });
+      throw new Error(res.message || 'WebRTC relay connection failed');
     }
   }
 
@@ -113,15 +199,7 @@ class WebrtcStreamClient extends EventDispatcher {
     console.log("WebRTC: connectionState:", this.pc.connectionState);
     console.log("WebRTC: iceConnectionState:", this.pc.iceConnectionState);
     
-    // 监听连接状态变化
-    this.pc.onconnectionstatechange = () => {
-      console.log("WebRTC: connectionState changed to:", this.pc.connectionState);
-    };
-    
-    // 监听 ICE 连接状态变化
-    this.pc.oniceconnectionstatechange = () => {
-      console.log("WebRTC: iceConnectionState changed to:", this.pc.iceConnectionState);
-    };
+    // 注意：连接状态监听器已在 connectRelay 中设置，这里不需要重复设置
   }
 
   _makeAjaxCall(methodType, body, url) {

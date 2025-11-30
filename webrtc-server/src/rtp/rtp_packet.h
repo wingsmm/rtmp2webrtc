@@ -91,7 +91,7 @@ class RtpPacket {
     // Byte 1: M(1) + PT(7)  <- payload_type 在这里
     // payload_type 始终在 RTP header 的第二个字节，与 header_offset_ 无关
     if (size_ < 2) return 0;
-    return (data_[1] >> 1) & 0x7F;
+    return data_[1] & 0x7F;
   }
 
  private:

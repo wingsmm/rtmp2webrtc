@@ -19,7 +19,17 @@ app.get('/player', (req, res) => {
 // 推流发布页
 app.get('/publish', (req, res) => {
     res.sendFile(path.join(__dirname, 'public/publish.html'));
-});  
+});
+
+// WebRTC 拉流播放页
+app.get('/relay-player', (req, res) => {
+    res.sendFile(path.join(__dirname, 'public/relay-player.html'));
+});
+
+// WebRTC 推流发布页
+app.get('/relay-publish', (req, res) => {
+    res.sendFile(path.join(__dirname, 'public/relay-publish.html'));
+});
   
 // 启动服务器  
 app.listen(PORT, () => {  

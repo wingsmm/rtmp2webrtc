@@ -398,6 +398,89 @@ class WebrtcPublisher extends EventDispatcher {
     });
   }
 
+  /**
+   * 发布 WebRTC 流到 WebRTC 媒体源（webrtc2webrtc 推流端）
+   * @param {MediaStream} stream - 媒体流
+   * @param {string} streamId - 流 ID（可选，为空则服务器自动生成）
+   */
+  async publishRelay(stream, streamId = '') {
+    if (!stream) {
+      throw new Error('Stream is required');
+    }
+
+    this.localStream = stream;
+    console.log('[W2R_DEBUG] WebRTC Publisher: Starting relay publish, streamId:', streamId || '(auto)');
+    console.log('[W2R_DEBUG] WebRTC Publisher: Stream tracks:', stream.getTracks());
+
+    this.pc = new RTCPeerConnection(null);
+    this.pc.onicecandidate = (event) => {
+      if (event.candidate) {
+        console.log('[W2R_DEBUG] WebRTC Publisher: Local ICE candidate:', event.candidate.candidate);
+      } else {
+        console.log('[W2R_DEBUG] WebRTC Publisher: ICE gathering complete');
+      }
+    };
+
+    this.pc.oniceconnectionstatechange = () => {
+      console.log('[W2R_DEBUG] WebRTC Publisher: iceConnectionState changed to:', this.pc.iceConnectionState);
+    };
+
+    this.pc.onconnectionstatechange = () => {
+      console.log('[W2R_DEBUG] WebRTC Publisher: connectionState changed to:', this.pc.connectionState);
+    };
+
+    stream.getTracks().forEach(track => {
+      console.log('[W2R_DEBUG] WebRTC Publisher: Adding track:', track.kind, track.id, 'enabled:', track.enabled, 'readyState:', track.readyState, 'muted:', track.muted);
+      this.pc.addTrack(track, stream);
+    });
+
+    const offer = await this.pc.createOffer();
+    console.log('[W2R_DEBUG] WebRTC Publisher: Offer created, SDP length:', offer.sdp.length);
+    console.log('[W2R_DEBUG] WebRTC Publisher: Offer SDP (first 200 chars):', offer.sdp.substring(0, 200));
+    await this.pc.setLocalDescription(offer);
+
+    // 发送到服务器
+    const addr = `http://${this.signallingServerIp}:${this.signallingServerPort}/relay/publish`;
+    console.log('[W2R_DEBUG] WebRTC Publisher: Sending request to:', addr);
+    let res;
+    try {
+      const requestBody = { offer: offer.sdp };
+      if (streamId) {
+        requestBody.streamId = streamId;
+      }
+      res = await this._makeAjaxCall('POST', requestBody, addr);
+      console.log('[W2R_DEBUG] WebRTC Publisher: Server response received, error:', res.error);
+    } catch (error) {
+      console.error('[W2R_DEBUG] WebRTC Publisher: Network error:', error);
+      const errorMsg = { 
+        message: 'Network error', 
+        detail: 'Failed to connect to server: ' + (error.message || error) 
+      };
+      super.dispatchEvent({ type: 'onerror', data: errorMsg });
+      throw error;
+    }
+
+    if (res.error) {
+      console.error('WebRTC Publisher: Server error:', res);
+      super.dispatchEvent({ type: 'onerror', data: res });
+      throw new Error(res.message || 'Relay publishing failed');
+    }
+
+    const answer = res.data ? res.data.answer : res.answer;
+    const receivedStreamId = res.data ? res.data.streamId : res.streamId;
+    console.log('[W2R_DEBUG] WebRTC Publisher: Got answer, streamId:', receivedStreamId);
+
+    if (!answer) {
+      throw new Error('No answer received from server');
+    }
+
+    await this._gotAnswer(answer);
+    console.log('[W2R_DEBUG] WebRTC Publisher: Relay publishing started successfully');
+    
+    // 触发 onpublish 事件，传递 streamId
+    super.dispatchEvent({ type: 'onpublish', data: { streamId: receivedStreamId } });
+  }
+
   close() {
     // 清理统计定时器
     if (this.statsInterval_) {

@@ -11,6 +11,7 @@
 #include "spdlog/spdlog.h"
 #include "webrtc_transport.h"
 #include "webrtc_transport_manager.h"
+#include "media/webrtc_media_source_manager.h"
 
 #include <string>
 #include <chrono>
@@ -155,6 +156,77 @@ void SignalingSession::HandleRequest() {
       response_json = webrtc_server::CreateErrorResponse(
           webrtc_server::ErrorCode::METHOD_NOT_ALLOWED);
     }
+  } else if (target == "/relay/play") {
+    // webrtc2webrtc 拉流端：连接到 WebRTC 推流源
+    if (request_.GetMethod() == simple_http::Method::POST) {
+      try {
+        nlohmann::json json = nlohmann::json::parse(request_.GetBody());
+        
+        if (!json.contains("streamId") || !json.contains("offer")) {
+          response_json = webrtc_server::CreateErrorResponse(
+              webrtc_server::ErrorCode::INVALID_PARAMETER, "Missing streamId or offer");
+        } else {
+          auto media_source = WebrtcMediaSourceManager::GetInstance().QuerySource(json["streamId"]);
+          
+          if (media_source && media_source->HasPublisher()) {
+            auto webrtc_transport = std::make_shared<WebrtcTransport>(json["streamId"]);
+            if (webrtc_transport->SetOffer(json["offer"]) && webrtc_transport->Start()) {
+              // webrtc2webrtc 中继模式：同步推流端的视频 SSRC 到 Answer SDP
+              uint32_t publisher_ssrc = media_source->GetPublisherVideoSsrc();
+              if (publisher_ssrc == 0) {
+                constexpr uint32_t kSsrcWaitTimeoutMs = 800;
+                spdlog::warn("[W2R_RELAY] /relay/play: Publisher video SSRC not ready, waiting up to {} ms (streamId: {})",
+                             kSsrcWaitTimeoutMs, json["streamId"].get<std::string>());
+                publisher_ssrc = media_source->WaitForPublisherVideoSsrc(kSsrcWaitTimeoutMs);
+              }
+
+              if (publisher_ssrc != 0) {
+                webrtc_transport->SetForcedVideoSsrc(publisher_ssrc);
+                spdlog::info("[W2R_RELAY] /relay/play: Synchronized publisher video SSRC {} to viewer (streamId: {})", 
+                             publisher_ssrc, json["streamId"].get<std::string>());
+              } else {
+                spdlog::warn("[W2R_RELAY] /relay/play: Publisher video SSRC still unavailable after waiting, using default (streamId: {})", 
+                             json["streamId"].get<std::string>());
+              }
+              
+              spdlog::info("[W2R_RELAY] /relay/play: Registering RTP observer for streamId: {} (direct RTP forwarding mode)", json["streamId"].get<std::string>());
+              // webrtc2webrtc 中继模式：注册为 RTP 观察者，直接转发 RTP 包（不解包）
+              media_source->RegisterRtpObserver(webrtc_transport.get());
+              // 保存媒体源引用，以便析构时注销观察者
+              webrtc_transport->SetMediaSourceAsRtpObserver(media_source.get());
+              auto sdp = webrtc_transport->CreateAnswer();
+              if (!sdp.empty()) {
+                WebrtcTransportManager::GetInstance().Add(webrtc_transport);
+                response_json = webrtc_server::CreateSuccessResponse({{"answer", sdp}});
+                spdlog::info("[W2R_RELAY] WebRTC relay play request successful, streamId: {}, answer SDP generated, observer registered", json["streamId"].get<std::string>());
+              } else {
+                response_json = webrtc_server::CreateErrorResponse(
+                    webrtc_server::ErrorCode::WEBRTC_ANSWER_FAILED);
+              }
+            } else {
+              spdlog::error("WebrtcTransport SetOffer or Start failed for relay play");
+              response_json = webrtc_server::CreateErrorResponse(
+                  webrtc_server::ErrorCode::WEBRTC_START_FAILED);
+            }
+          } else {
+            spdlog::error("WebRTC media source not found or has no publisher, streamId: {}", json["streamId"].get<std::string>());
+            response_json = webrtc_server::CreateErrorResponse(
+                webrtc_server::ErrorCode::STREAM_NOT_FOUND);
+          }
+        }
+      } catch (const nlohmann::json::exception& e) {
+        spdlog::error("Failed to parse JSON: {}", e.what());
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::JSON_PARSE_ERROR, e.what());
+      } catch (const std::exception& e) {
+        spdlog::error("Unexpected error: {}", e.what());
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::INTERNAL_ERROR, e.what());
+      }
+    } else {
+      response_json = webrtc_server::CreateErrorResponse(
+          webrtc_server::ErrorCode::METHOD_NOT_ALLOWED);
+    }
   } else if (target == "/play") {
     if (request_.GetMethod() == simple_http::Method::POST) {
       try {
@@ -287,6 +359,79 @@ void SignalingSession::HandleRequest() {
                 response_json = webrtc_server::CreateErrorResponse(
                     webrtc_server::ErrorCode::WEBRTC_START_FAILED);
               }
+            }
+          }
+        }
+      } catch (const nlohmann::json::exception& e) {
+        spdlog::error("Failed to parse JSON: {}", e.what());
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::JSON_PARSE_ERROR, e.what());
+      } catch (const std::exception& e) {
+        spdlog::error("Unexpected error: {}", e.what());
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::INTERNAL_ERROR, e.what());
+      }
+    } else {
+      response_json = webrtc_server::CreateErrorResponse(
+          webrtc_server::ErrorCode::METHOD_NOT_ALLOWED);
+    }
+  } else if (target == "/relay/publish") {
+    // webrtc2webrtc 推流端：创建 WebRTC 媒体源
+    if (request_.GetMethod() == simple_http::Method::POST) {
+      spdlog::info("[W2R_DEBUG] /relay/publish API called");
+      try {
+        nlohmann::json json = nlohmann::json::parse(request_.GetBody());
+        
+        if (!json.contains("offer")) {
+          spdlog::warn("[W2R_DEBUG] /relay/publish: Missing offer");
+          response_json = webrtc_server::CreateErrorResponse(
+              webrtc_server::ErrorCode::INVALID_PARAMETER, "Missing offer");
+        } else {
+          std::string offer_sdp = json["offer"];
+          std::string stream_id = json.value("streamId", "");  // streamId 可选，为空则自动生成
+          
+          spdlog::info("[W2R_DEBUG] /relay/publish: Offer SDP length: {}, streamId: {}", 
+                       offer_sdp.length(), stream_id.empty() ? "(auto)" : stream_id);
+          
+          // 创建或获取媒体源
+          std::string source_id = WebrtcMediaSourceManager::GetInstance().AddSource(stream_id);
+          auto media_source = WebrtcMediaSourceManager::GetInstance().QuerySource(source_id);
+          
+          if (!media_source) {
+            spdlog::error("[W2R_DEBUG] /relay/publish: Failed to create media source");
+            response_json = webrtc_server::CreateErrorResponse(
+                webrtc_server::ErrorCode::STREAM_ADD_FAILED, "Failed to create media source");
+          } else {
+            spdlog::info("[W2R_DEBUG] /relay/publish: Creating WebrtcTransport, streamId: {}", source_id);
+            // 创建 WebRTC 传输（作为接收端/推流端）
+            auto webrtc_transport = std::make_shared<WebrtcTransport>(source_id);
+            spdlog::info("[W2R_DEBUG] /relay/publish: Calling SetOffer");
+            if (webrtc_transport->SetOffer(offer_sdp) && webrtc_transport->Start()) {
+              spdlog::info("[W2R_DEBUG] /relay/publish: SetOffer and Start successful, setting media source");
+              
+              // 设置媒体源，让 WebrtcTransport 转发媒体包给它
+              webrtc_transport->SetMediaSource(media_source.get());
+              media_source->SetPublisher(webrtc_transport);
+              
+              auto sdp = webrtc_transport->CreateAnswer();
+              if (!sdp.empty()) {
+                WebrtcTransportManager::GetInstance().Add(webrtc_transport);
+                response_json = webrtc_server::CreateSuccessResponse({
+                  {"answer", sdp},
+                  {"streamId", source_id}
+                });
+                spdlog::info("[W2R_DEBUG] /relay/publish: WebRTC relay publish request successful, streamId: {}", source_id);
+              } else {
+                spdlog::error("[W2R_DEBUG] /relay/publish: Failed to create answer SDP");
+                WebrtcMediaSourceManager::GetInstance().RemoveSource(source_id);
+                response_json = webrtc_server::CreateErrorResponse(
+                    webrtc_server::ErrorCode::WEBRTC_ANSWER_FAILED);
+              }
+            } else {
+              spdlog::error("[W2R_DEBUG] /relay/publish: WebrtcTransport SetOffer or Start failed");
+              WebrtcMediaSourceManager::GetInstance().RemoveSource(source_id);
+              response_json = webrtc_server::CreateErrorResponse(
+                  webrtc_server::ErrorCode::WEBRTC_START_FAILED);
             }
           }
         }

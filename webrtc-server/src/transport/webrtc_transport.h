@@ -22,6 +22,7 @@
 #include "udp_socket.h"
 #include "shared_udp_socket.h"
 #include "timer.h"
+#include "media/webrtc_media_source.h"
 
 class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
                         public UdpSocket::Observer,
@@ -29,6 +30,8 @@ class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
                         public DtlsTransport::Observer,
                         public MediaStream::Observer,
                         public RtmpPuller::Observer,
+                        public WebrtcMediaSource::Observer,
+                        public WebrtcMediaSource::RtpObserver,  // webrtc2webrtc 中继模式：直接转发 RTP 包
                         public JitterBufferObserver,
                         public Timer::Listener {
  public:
@@ -66,6 +69,31 @@ class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
   // 注册 RTP 接收观察者（用于接收解包后的媒体包）
   void RegisterRtpReceiverObserver(RtpReceiverObserver* observer);
 
+  /**
+   * @brief 设置 WebRTC 媒体源（用于 webrtc2webrtc 推流端）
+   * 当收到媒体包时，会转发给媒体源
+   */
+  void SetMediaSource(class WebrtcMediaSource* media_source);
+
+  /**
+   * @brief 设置 WebRTC 媒体源（用于 webrtc2webrtc 观看端，作为 RTP 观察者）
+   * 用于保存引用，以便析构时注销 RTP 观察者
+   */
+  void SetMediaSourceAsRtpObserver(class WebrtcMediaSource* media_source);
+
+  /**
+   * @brief 设置强制使用的视频 SSRC（用于 webrtc2webrtc 中继模式同步 SSRC）
+   * @param ssrc 强制使用的视频 SSRC，如果为 0 则使用默认值
+   */
+  void SetForcedVideoSsrc(uint32_t ssrc);
+
+  /**
+   * @brief 通过发送 PLI 请求远端关键帧
+   * @param reason 触发原因，用于日志
+   * @return 是否成功发送 PLI
+   */
+  bool RequestVideoKeyFrame(const std::string& reason);
+
  private:
   void WritePacket(char* buf, int len);
   void OnUdpSocketDataReceive(uint8_t* data,
@@ -93,9 +121,14 @@ class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
   void OnIncomingH264Packet(MediaPacket::Pointer packet);
   void OnIncomingOpusPacket(MediaPacket::Pointer packet);
   void OnMediaPacketGenerated(MediaPacket::Pointer packet) override;
-  void OnMediaSouceEnd() override;
+  void OnMediaSouceEnd() override;  // RtmpPuller::Observer 接口（拼写错误但保持兼容）
+  void OnMediaSourceEnd() override;  // WebrtcMediaSource::Observer 接口
+  void OnRtpPacket(const uint8_t* data, size_t size) override;  // WebrtcMediaSource::RtpObserver 接口（webrtc2webrtc 中继模式）
+  void ProcessDirectRtpPacket(const uint8_t* data, size_t size);
   void OnRtpDepacketized(MediaPacket::Pointer packet);
   void Shutdown();
+  void RewriteOutgoingVideoSsrc(uint8_t* buffer, size_t size);
+  void DetachFromMediaSource();  // 提前注销 RTP 观察者，避免析构时悬空指针访问
 
   std::unique_ptr<SrtpSession> send_srtp_session_;
   std::unique_ptr<SrtpSession> recv_srtp_session_;
@@ -141,6 +174,13 @@ class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
   // RTP 接收观察者（用于通知外部，如 RtmpPusher）
   RtpReceiverObserver* rtp_receiver_observer_{nullptr};
   
+  // WebRTC 媒体源（用于 webrtc2webrtc 推流端，转发媒体包给拉流端）
+  WebrtcMediaSource* webrtc_media_source_{nullptr};
+  
+  // WebRTC 媒体源（用于 webrtc2webrtc 观看端，作为 RTP 观察者注册）
+  // 注意：观看端通过 RegisterRtpObserver 注册，需要保存引用以便析构时注销
+  WebrtcMediaSource* webrtc_media_source_as_rtp_observer_{nullptr};
+  
   // Jitter Buffer（用于 RTP 包排序）
   std::unique_ptr<JitterBuffer> jitter_buffer_;
   std::unique_ptr<Timer> jitter_buffer_timer_;
@@ -175,6 +215,7 @@ class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
   // 参考：docs/webrtc2rtmp实现文档.md - 问题解决记录 - 问题 1
   uint32_t remote_video_ssrc_{0};
   uint32_t local_video_ssrc_{0};
+  uint32_t forced_video_ssrc_{0};  // webrtc2webrtc 中继模式：强制使用的视频 SSRC（从推流端同步）
 
   // 关键帧监控
   int64_t first_video_packet_time_ms_{0};
@@ -184,4 +225,5 @@ class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
   int64_t keyframe_timeout_ms_{2000};
   int64_t pli_cooldown_ms_{1000};
   std::atomic<uint64_t> pli_request_count_{0};
+  std::atomic<uint64_t> video_keyframe_count_{0};
 };

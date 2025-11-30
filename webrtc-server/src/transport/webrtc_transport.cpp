@@ -1,5 +1,7 @@
 #include "webrtc_transport.h"
 
+#include <vector>
+
 #include "sdptransform/json.hpp"
 #include "sdptransform/sdptransform.hpp"
 #include "dtls_context.h"
@@ -11,6 +13,8 @@
 #include "utils.h"
 #include "byte_buffer.h"
 #include "rtp_packet.h"
+#include "media/webrtc_media_source.h"
+#include "media/webrtc_media_source_manager.h"
 
 // 全局变量：控制日志打印频率
 static const int kLogVideoPacketInterval = 300;   // 视频包打印间隔
@@ -32,7 +36,16 @@ void WebrtcTransport::OnMediaPacketGenerated(MediaPacket::Pointer packet) {
     if (packet->PacketType() == MediaPacket::Type::kVideo) {
       static int video_count = 0;
       video_count++;
-      if (video_count % kLogVideoPacketInterval == 0) {
+      // 如果是拉流端（没有 rtp_receiver_observer_ 和 webrtc_media_source_），前几个包打印详细日志
+      if (!rtp_receiver_observer_ && !webrtc_media_source_) {
+        if (video_count == 1 || video_count <= 10) {
+          spdlog::info("[W2R_RELAY] WebrtcTransport: Sending video packet #{} to browser (streamId: {}, size: {}, is_key: {})", 
+                       video_count, stream_id_, packet->Size(), packet->IsKey());
+        } else if (video_count % 100 == 0) {
+          spdlog::info("[W2R_RELAY] WebrtcTransport: Sent {} video packets to browser (streamId: {})", 
+                       video_count, stream_id_);
+        }
+      } else if (video_count % kLogVideoPacketInterval == 0) {
         spdlog::debug("WebrtcTransport: received {} video packets, connection established", video_count);
       }
       message_loop_.post(
@@ -40,21 +53,167 @@ void WebrtcTransport::OnMediaPacketGenerated(MediaPacket::Pointer packet) {
     } else {
       static int audio_count = 0;
       audio_count++;
-      if (audio_count % kLogAudioPacketInterval == 0) {
+      // 如果是拉流端，前几个包打印详细日志
+      if (!rtp_receiver_observer_ && !webrtc_media_source_) {
+        if (audio_count == 1 || audio_count <= 10) {
+          spdlog::info("[W2R_RELAY] WebrtcTransport: Sending audio packet #{} to browser (streamId: {}, size: {})", 
+                       audio_count, stream_id_, packet->Size());
+        } else if (audio_count % 1000 == 0) {
+          spdlog::info("[W2R_RELAY] WebrtcTransport: Sent {} audio packets to browser (streamId: {})", 
+                       audio_count, stream_id_);
+        }
+      } else if (audio_count % kLogAudioPacketInterval == 0) {
         spdlog::debug("WebrtcTransport: received {} audio packets, connection established", audio_count);
       }
       message_loop_.post(
           std::bind(&WebrtcTransport::OnIncomingOpusPacket, this, packet));
     }
   } else {
-    spdlog::warn(
-        "The connection was not established when the media package was "
-        "written. Waiting for DTLS handshake...");
+    static uint32_t dropped_count = 0;
+    dropped_count++;
+    if (dropped_count == 1 || dropped_count % 100 == 0) {
+      spdlog::warn("[W2R_RELAY] WebrtcTransport: Connection not established, dropping media packet #{} (streamId: {}, waiting for DTLS handshake...)", 
+                   dropped_count, stream_id_);
+    }
   }
 }
 
 void WebrtcTransport::OnMediaSouceEnd() {
+  // 通知 WebRTC 媒体源结束（用于 webrtc2webrtc）
+  if (webrtc_media_source_) {
+    webrtc_media_source_->OnMediaSourceEnd();
+  }
   Shutdown();
+}
+
+// 实现 WebrtcMediaSource::Observer 接口（拼写正确的版本）
+void WebrtcTransport::OnMediaSourceEnd() {
+  // 调用 RtmpPuller::Observer 的实现（统一处理，注意 RtmpPuller 使用拼写错误的 OnMediaSouceEnd）
+  OnMediaSouceEnd();
+}
+
+void WebrtcTransport::RewriteOutgoingVideoSsrc(uint8_t* buffer, size_t size) {
+  if (!buffer || size < 12) {
+    return;
+  }
+
+  if (local_video_ssrc_ == 0) {
+    return;
+  }
+
+  uint8_t payload_type = buffer[1] & 0x7F;
+  bool is_video_payload = (h264_payload_types_.find(payload_type) != h264_payload_types_.end()) ||
+                          (payload_type == rtp_h264_payload_) ||
+                          (payload_type == rtp_h264_rtx_payload_);
+  if (!is_video_payload) {
+    return;
+  }
+
+  uint32_t current_ssrc = LoadUInt32BE(buffer + 8);
+  if (current_ssrc == local_video_ssrc_) {
+    return;
+  }
+
+  StoreUInt32BE(buffer + 8, local_video_ssrc_);
+  static uint32_t rewrite_log_count = 0;
+  rewrite_log_count++;
+  if (rewrite_log_count <= 5 || rewrite_log_count % 100 == 0) {
+    spdlog::info("[W2R_RELAY] WebrtcTransport: Rewriting outgoing video SSRC from {} to {} (streamId: {}, payload_type: {})",
+                 current_ssrc, local_video_ssrc_, stream_id_, payload_type);
+  }
+}
+
+void WebrtcTransport::OnRtpPacket(const uint8_t* data, size_t size) {
+  // webrtc2webrtc 中继模式：拉流端接收原始 RTP 包，通过自身线程发送
+  if (!data || size == 0) {
+    return;
+  }
+
+  // 检查连接是否已建立
+  if (!connection_established_ || !dtls_ready_) {
+    static uint32_t not_ready_count = 0;
+    if (++not_ready_count == 1 || not_ready_count % 100 == 0) {
+      spdlog::warn("[W2R_RELAY] WebrtcTransport: Cannot send RTP packet, connection not ready (streamId: {})", stream_id_);
+    }
+    return;
+  }
+
+  // 检查 endpoint 是否有效
+  if (selected_endpoint_.port() == 0) {
+    static uint32_t invalid_endpoint_count = 0;
+    if (++invalid_endpoint_count == 1 || invalid_endpoint_count % 100 == 0) {
+      spdlog::warn("[W2R_RELAY] WebrtcTransport: Invalid endpoint (port=0), cannot send RTP packet (streamId: {})", stream_id_);
+    }
+    return;
+  }
+
+  if (size > 65536) {
+    spdlog::error("[W2R_RELAY] WebrtcTransport: RTP packet too large: {} bytes (streamId: {})", size, stream_id_);
+    return;
+  }
+
+  // 将数据拷贝到独立缓冲区，并将发送逻辑切换到 transport 自己的线程
+  auto packet = std::make_shared<std::vector<uint8_t>>(size);
+  memcpy(packet->data(), data, size);
+
+  auto self = shared_from_this();
+  message_loop_.post([self, packet]() {
+    self->ProcessDirectRtpPacket(packet->data(), packet->size());
+  });
+}
+
+void WebrtcTransport::ProcessDirectRtpPacket(const uint8_t* data, size_t size) {
+  if (!data || size == 0) {
+    return;
+  }
+
+  if (!connection_established_ || !dtls_ready_) {
+    return;
+  }
+
+  if (selected_endpoint_.port() == 0) {
+    return;
+  }
+
+  memcpy(protect_buffer_, data, size);
+  RewriteOutgoingVideoSsrc(reinterpret_cast<uint8_t*>(protect_buffer_), size);
+
+  int protected_length = 0;
+  if (!send_srtp_session_ ||
+      !send_srtp_session_->ProtectRtp(protect_buffer_, size, 65536, &protected_length)) {
+    static uint32_t protect_fail_count = 0;
+    if (++protect_fail_count == 1 || protect_fail_count % 100 == 0) {
+      spdlog::error("[W2R_RELAY] WebrtcTransport: Failed to protect RTP packet (streamId: {})", stream_id_);
+    }
+    return;
+  }
+
+  static uint32_t rtp_send_count = 0;
+  rtp_send_count++;
+  if (rtp_send_count == 1 || rtp_send_count <= 10 || rtp_send_count % 100 == 0) {
+    uint8_t* buffer = reinterpret_cast<uint8_t*>(protect_buffer_);
+    uint8_t payload_type = buffer[1] & 0x7F;
+    uint16_t seq_num = LoadUInt16BE(buffer + 2);
+    uint32_t timestamp = LoadUInt32BE(buffer + 4);
+    uint32_t ssrc = LoadUInt32BE(buffer + 8);
+    spdlog::info("[W2R_RELAY] WebrtcTransport: Sending RTP packet #{} to browser (streamId: {}, endpoint: {}:{}, size: {}, payload_type: {}, seq: {}, timestamp: {}, ssrc: {})",
+                 rtp_send_count, stream_id_, selected_endpoint_.address().to_string(), selected_endpoint_.port(),
+                 protected_length, payload_type, seq_num, timestamp, ssrc);
+  }
+
+  if (use_shared_socket_) {
+    SharedUdpSocket::GetInstance().SendData(reinterpret_cast<uint8_t*>(protect_buffer_), protected_length, selected_endpoint_);
+  } else if (udp_socket_) {
+    udp_socket_->SendData(reinterpret_cast<uint8_t*>(protect_buffer_), protected_length, &selected_endpoint_);
+  } else {
+    static uint32_t no_socket_count = 0;
+    if (++no_socket_count == 1 || no_socket_count % 100 == 0) {
+      spdlog::warn("[W2R_RELAY] WebrtcTransport: No socket available, cannot send RTP packet (streamId: {})", stream_id_);
+    }
+    return;
+  }
+
+  rtp_packet_count_++;
 }
 
 bool WebrtcTransport::Start() {
@@ -123,13 +282,28 @@ bool WebrtcTransport::Start() {
 }
 
 WebrtcTransport::~WebrtcTransport() {
+  // 注销 RTMP Puller 观察者（用于 rtmp2webrtc）
   auto media_source = RtmpManager::GetInstance().QueryPuller(stream_id_);
   if (media_source)
     media_source->DeregisterObserver(this);
+  
+  // 注销 WebRTC MediaSource RTP 观察者（用于 webrtc2webrtc 观看端）
+  // 注意：正常情况下，Shutdown()/Stop() 已经调用了 DetachFromMediaSource()，
+  // 这里作为兜底，防止异常路径下未调用 Shutdown() 的情况
+  if (webrtc_media_source_as_rtp_observer_) {
+    webrtc_media_source_as_rtp_observer_->DeregisterRtpObserver(this);
+    webrtc_media_source_as_rtp_observer_ = nullptr;
+    spdlog::warn("[W2R_RELAY] WebrtcTransport: RTP observer not detached before destructor, deregistered as fallback (streamId: {})", stream_id_);
+  }
+  
   spdlog::debug("Call WebrtcTransport's destructor.");
 }
 
 void WebrtcTransport::Stop() {
+  // 提前注销 RTP 观察者，避免媒体源线程在停止过程中访问已销毁的对象
+  // 注意：DetachFromMediaSource() 内部会检查指针，非 webrtc2webrtc 模式不会执行任何操作
+  DetachFromMediaSource();
+  
   // 释放 work_guard，允许 message_loop 退出
   work_guard_.reset();
   message_loop_.stop();
@@ -325,21 +499,29 @@ std::string WebrtcTransport::CreateAnswer() {
   // 解决：根据场景动态设置 direction：
   //      - 如果有 rtp_receiver_observer_：publisher 场景（WebRTC → RTMP），
   //        服务器接收，direction = recvonly（让浏览器发送）
-  //      - 如果没有 rtp_receiver_observer_：viewer 场景（RTMP → WebRTC），
+  //      - 如果有 webrtc_media_source_：publisher 场景（WebRTC → WebRTC 推流端），
+  //        服务器接收，direction = recvonly（让浏览器发送）
+  //      - 如果都没有：viewer 场景（RTMP → WebRTC），
   //        服务器发送，direction = sendonly（让浏览器接收）
   // 参考文档：docs/webrtc2rtmp实现文档.md - 问题解决记录 - 问题 1
   // ============================================================
-  bool is_publisher = (rtp_receiver_observer_ != nullptr);
+  bool is_publisher = (rtp_receiver_observer_ != nullptr) || (webrtc_media_source_ != nullptr);
   std::string video_direction = is_publisher ? "recvonly" : "sendonly";
   std::string audio_direction = is_publisher ? "recvonly" : "sendonly";
   
   spdlog::debug("WebrtcTransport: Creating answer, publisher: {}, video: {}, audio: {}", 
                 is_publisher, video_direction, audio_direction);
   
-  const uint32_t video_h264_ssrc = 12345678;
+  // webrtc2webrtc 中继模式：如果设置了强制 SSRC，使用它；否则使用默认值
+  const uint32_t video_h264_ssrc = (forced_video_ssrc_ != 0) ? forced_video_ssrc_ : 12345678;
   const uint32_t video_h264_rtx_ssrc = 9527;
   const uint32_t audio_opus_ssrc = 87654321;
   local_video_ssrc_ = video_h264_ssrc;
+  
+  if (forced_video_ssrc_ != 0) {
+    spdlog::info("[W2R_RELAY] WebrtcTransport: Using forced video SSRC {} in Answer SDP (streamId: {})", 
+                 video_h264_ssrc, stream_id_);
+  }
 
   nlohmann::json candidate;
   candidate["foundation"] = "4";
@@ -632,7 +814,19 @@ void WebrtcTransport::OnRtcpPacketSend(uint8_t* data, int size) {
 void WebrtcTransport::OnRtpPacketSend(uint8_t* data, int size) {
   static int rtp_count = 0;
   rtp_count++;
-  if (rtp_count % kLogRtpPacketInterval == 0) {
+  
+  // 如果是拉流端（webrtc2webrtc），前几个包打印详细日志
+  bool is_viewer = (!rtp_receiver_observer_ && !webrtc_media_source_);
+  if (is_viewer && (rtp_count == 1 || rtp_count <= 10)) {
+    // 提取 RTP 头部信息
+    uint8_t payload_type = data[1] & 0x7F;
+    uint16_t seq_num = LoadUInt16BE(data + 2);
+    uint32_t timestamp = LoadUInt32BE(data + 4);
+    uint32_t ssrc = LoadUInt32BE(data + 8);
+    spdlog::info("[W2R_RELAY] WebrtcTransport: Sending RTP packet #{} to browser (streamId: {}, endpoint: {}:{}, size: {}, payload_type: {}, seq: {}, timestamp: {}, ssrc: {})", 
+                 rtp_count, stream_id_, selected_endpoint_.address().to_string(), selected_endpoint_.port(),
+                 size, payload_type, seq_num, timestamp, ssrc);
+  } else if (rtp_count % kLogRtpPacketInterval == 0) {
     spdlog::debug("WebrtcTransport: sent {} RTP packets to {}", 
                   rtp_count, selected_endpoint_.address().to_string());
   }
@@ -653,14 +847,40 @@ void WebrtcTransport::OnRtpPacketSend(uint8_t* data, int size) {
     }
   }
   
+  // 检查 endpoint 是否有效
+  if (selected_endpoint_.port() == 0) {
+    static uint32_t invalid_endpoint_count = 0;
+    invalid_endpoint_count++;
+    if (invalid_endpoint_count == 1 || invalid_endpoint_count % 100 == 0) {
+      spdlog::warn("[W2R_RELAY] WebrtcTransport: Invalid endpoint (port=0), cannot send RTP packet #{} (streamId: {})", 
+                   rtp_count, stream_id_);
+    }
+    return;
+  }
+  
   memcpy(protect_buffer_, data, size);
   int length = 0;
-  send_srtp_session_->ProtectRtp(protect_buffer_, size, 65536, &length);
+  if (!send_srtp_session_->ProtectRtp(protect_buffer_, size, 65536, &length)) {
+    static uint32_t protect_fail_count = 0;
+    protect_fail_count++;
+    if (protect_fail_count == 1 || protect_fail_count % 100 == 0) {
+      spdlog::error("[W2R_RELAY] WebrtcTransport: Failed to protect RTP packet #{} (streamId: {})", 
+                    rtp_count, stream_id_);
+    }
+    return;
+  }
 
   if (use_shared_socket_) {
     SharedUdpSocket::GetInstance().SendData(reinterpret_cast<uint8_t*>(protect_buffer_), length, selected_endpoint_);
   } else if (udp_socket_) {
     udp_socket_->SendData(reinterpret_cast<uint8_t*>(protect_buffer_), length, &selected_endpoint_);
+  } else {
+    static uint32_t no_socket_count = 0;
+    no_socket_count++;
+    if (no_socket_count == 1 || no_socket_count % 100 == 0) {
+      spdlog::warn("[W2R_RELAY] WebrtcTransport: No socket available, cannot send RTP packet #{} (streamId: {})", 
+                   rtp_count, stream_id_);
+    }
   }
 }
 
@@ -691,6 +911,38 @@ void WebrtcTransport::RegisterRtpReceiverObserver(RtpReceiverObserver* observer)
   rtp_receiver_observer_ = observer;
 }
 
+void WebrtcTransport::SetMediaSource(WebrtcMediaSource* media_source) {
+  webrtc_media_source_ = media_source;
+  spdlog::info("WebrtcTransport: Media source set for stream: {}", stream_id_);
+}
+
+void WebrtcTransport::SetMediaSourceAsRtpObserver(WebrtcMediaSource* media_source) {
+  webrtc_media_source_as_rtp_observer_ = media_source;
+  spdlog::info("[W2R_RELAY] WebrtcTransport: Media source as RTP observer set for stream: {}", stream_id_);
+}
+
+void WebrtcTransport::SetForcedVideoSsrc(uint32_t ssrc) {
+  forced_video_ssrc_ = ssrc;
+  if (ssrc != 0) {
+    spdlog::info("[W2R_RELAY] WebrtcTransport: Forced video SSRC set to {} (streamId: {})", ssrc, stream_id_);
+  }
+}
+
+bool WebrtcTransport::RequestVideoKeyFrame(const std::string& reason) {
+  if (SendPictureLossIndication()) {
+    const int64_t now_ms = TimeMillis();
+    last_pli_request_time_ms_ = now_ms;
+    awaiting_keyframe_ = true;
+    spdlog::info("[W2R_RELAY] WebrtcTransport: Requested keyframe via PLI (streamId: {}, reason: {})",
+                 stream_id_, reason);
+    return true;
+  }
+
+  spdlog::warn("[W2R_RELAY] WebrtcTransport: Failed to send PLI for keyframe request (streamId: {}, reason: {})",
+               stream_id_, reason);
+  return false;
+}
+
 void WebrtcTransport::OnRtpDepacketized(MediaPacket::Pointer packet) {
   if (packet && packet->PacketType() == MediaPacket::Type::kVideo) {
     const int64_t now_ms = TimeMillis();
@@ -703,6 +955,14 @@ void WebrtcTransport::OnRtpDepacketized(MediaPacket::Pointer packet) {
         int64_t wait_time = last_pli_request_time_ms_ > 0 ? now_ms - last_pli_request_time_ms_ : 0;
         spdlog::info("WebrtcTransport: Keyframe received after PLI (waited {} ms)", wait_time);
       }
+
+      const uint64_t keyframe_index = ++video_keyframe_count_;
+      const int64_t since_last_keyframe = (last_video_keyframe_time_ms_ > 0) ? (now_ms - last_video_keyframe_time_ms_) : 0;
+      if (keyframe_index <= 3 || keyframe_index % 30 == 0) {
+        spdlog::info("[W2R_RELAY] WebrtcTransport: Video keyframe #{} received (streamId: {}, since_last_keyframe_ms: {}, awaiting_after_pli: {})",
+                     keyframe_index, stream_id_, since_last_keyframe, awaiting_keyframe_);
+      }
+
       last_video_keyframe_time_ms_ = now_ms;
       awaiting_keyframe_ = false;
     } else {
@@ -740,9 +1000,26 @@ void WebrtcTransport::OnRtpDepacketized(MediaPacket::Pointer packet) {
   static uint32_t depacketized_count = 0;
   depacketized_count++;
   
+  // 转发给 RTP 接收观察者（如 RtmpPusher）
   if (rtp_receiver_observer_) {
     rtp_receiver_observer_->OnRtpMediaPacket(packet);
-  } else {
+  }
+  
+  // 转发给 WebRTC 媒体源（用于 webrtc2webrtc 推流端）
+  if (webrtc_media_source_) {
+    static uint32_t relay_packet_count = 0;
+    relay_packet_count++;
+    bool is_video = (packet->PacketType() == MediaPacket::Type::kVideo);
+    bool is_key = packet->IsKey();
+    // 每 100 个包或关键帧打印一次日志
+    if (relay_packet_count == 1 || is_key || relay_packet_count % 100 == 0) {
+      spdlog::info("[W2R_RELAY] WebrtcTransport: Forwarding {} packet #{} to media source (streamId: {}, size: {}, is_key: {})", 
+                   is_video ? "video" : "audio", relay_packet_count, stream_id_, packet->Size(), is_key);
+    }
+    webrtc_media_source_->OnMediaPacket(packet);
+  }
+  
+  if (!rtp_receiver_observer_ && !webrtc_media_source_) {
     if (depacketized_count == 1) {
       spdlog::warn("[W2R_DEBUG] WebrtcTransport::OnRtpDepacketized: No RTP receiver observer registered");
     }
@@ -822,11 +1099,28 @@ void WebrtcTransport::ProcessUdpDataInOwnThread(uint8_t* data,
     // }
     
     // 如果是推流场景且收到第一个 RTP/RTCP 包，记录
-      if (rtp_receiver_observer_ && (is_rtcp || is_rtp)) {
+      if ((rtp_receiver_observer_ || webrtc_media_source_) && (is_rtcp || is_rtp)) {
         static bool first_media_packet_logged = false;
+        static uint32_t rtp_count = 0;
+        static uint32_t rtcp_count = 0;
         if (!first_media_packet_logged) {
-          spdlog::info("WebrtcTransport: First media packet received");
+          spdlog::info("[W2R_RELAY] WebrtcTransport: First media packet received (streamId: {}, is_rtp: {}, is_rtcp: {}, size: {}, first_byte: 0x{:02x})", 
+                       stream_id_, is_rtp, is_rtcp, len, len > 0 ? data[0] : 0);
           first_media_packet_logged = true;
+        }
+        // 统计前 10 个 RTP/RTCP 包
+        if (is_rtp && !is_rtcp) {
+          rtp_count++;
+          if (rtp_count <= 10) {
+            spdlog::info("[W2R_RELAY] WebrtcTransport: RTP packet #{} received (streamId: {}, size: {})", 
+                         rtp_count, stream_id_, len);
+          }
+        } else if (is_rtcp) {
+          rtcp_count++;
+          if (rtcp_count <= 10) {
+            spdlog::info("[W2R_RELAY] WebrtcTransport: RTCP packet #{} received (streamId: {}, size: {})", 
+                         rtcp_count, stream_id_, len);
+          }
         }
       }
     }
@@ -851,13 +1145,38 @@ void WebrtcTransport::ProcessUdpDataInOwnThread(uint8_t* data,
       // spdlog::info("[W2R_DEBUG] WebrtcTransport: RTCP packet unprotected successfully, size: {}", length);
     }
     media_stream_->ReceiveRctp(data, length);
-  } else if (RtpPacket::IsRtp(data, len) && dtls_ready_ && !RtcpPacket::IsRtcp(data, len)) {
-    // RTP 包：确保不是 RTCP 包（RTCP 和 RTP 都使用版本号 2，需要排除 RTCP）
+  } else if (RtpPacket::IsRtp(data, len) && dtls_ready_) {
+    // 先检查是否是 RTCP 包（RTCP 和 RTP 都使用版本号 2，需要先排除 RTCP）
+    if (RtcpPacket::IsRtcp(data, len)) {
+      // 这是 RTCP 包，不应该进入 RTP 处理分支（已经在上面处理了）
+      // 但为了调试，记录一下
+      static uint32_t misclassified_count = 0;
+      if (++misclassified_count <= 5) {
+        spdlog::warn("[W2R_RELAY] WebrtcTransport: RTP check passed but IsRtcp also true (streamId: {}, size: {}, payload_type: 0x{:02x})", 
+                     stream_id_, len, len > 1 ? data[1] : 0);
+      }
+      return;
+    }
+    
+    // RTP 包：确保不是 RTCP 包
     // 处理 RTP 包（接收端模式）
     // 【日志优化】使用采样日志，每 100 个包打印一次，减少日志密度
     static uint32_t rtp_packet_count = 0;
     static uint32_t last_logged_seq = 0;
     rtp_packet_count++;
+    
+    // 如果是 relay 模式，前几个 RTP 包打印详细日志
+    if (webrtc_media_source_) {
+      if (rtp_packet_count == 1) {
+        uint8_t payload_type = len > 1 ? (data[1] & 0x7F) : 0;
+        spdlog::info("[W2R_RELAY] WebrtcTransport: Received first RTP packet (streamId: {}, size: {}, dtls_ready: {}, payload_type: {})", 
+                     stream_id_, len, dtls_ready_, payload_type);
+      } else if (rtp_packet_count <= 10) {
+        uint8_t payload_type = len > 1 ? (data[1] & 0x7F) : 0;
+        spdlog::info("[W2R_RELAY] WebrtcTransport: Received RTP packet #{} (streamId: {}, size: {}, payload_type: {})", 
+                     rtp_packet_count, stream_id_, len, payload_type);
+      }
+    }
     
     int length = 0;
     if (recv_srtp_session_->UnprotectRtp(data, len, &length)) {
@@ -866,9 +1185,32 @@ void WebrtcTransport::ProcessUdpDataInOwnThread(uint8_t* data,
         spdlog::warn("[W2R_DEBUG] WebrtcTransport: RTP packet too small after SRTP unprotect");
         return;
       }
+
+      if (webrtc_media_source_) {
+        uint32_t publisher_ssrc = LoadUInt32BE(data + 8);
+        webrtc_media_source_->UpdatePublisherVideoSsrc(publisher_ssrc);
+      }
+      
+      // webrtc2webrtc 中继模式：如果有 RTP 观察者，直接转发 RTP 包（不解包）
+      if (webrtc_media_source_) {
+        // 检查是否有 RTP 观察者（拉流端使用直接转发模式）
+        if (webrtc_media_source_->GetRtpObserverCount() > 0) {
+          // 直接转发 RTP 包（已 SRTP 解密，未加密）
+          static uint32_t direct_forward_count = 0;
+          direct_forward_count++;
+          if (direct_forward_count == 1 || direct_forward_count <= 10 || direct_forward_count % 100 == 0) {
+            uint8_t payload_type = data[1] & 0x7F;
+            uint16_t seq_num = LoadUInt16BE(data + 2);
+            spdlog::info("[W2R_RELAY] WebrtcTransport: Direct forwarding RTP packet #{} (streamId: {}, seq: {}, payload_type: {}, size: {})", 
+                         direct_forward_count, stream_id_, seq_num, payload_type, length);
+          }
+          webrtc_media_source_->OnRtpPacket(data, length);
+          return;  // 直接转发后返回，不再解包
+        }
+      }
       
       // 从 RTP 头部提取信息（大端序）
-      uint8_t payload_type = (data[1] >> 1) & 0x7F;
+      uint8_t payload_type = data[1] & 0x7F;
       uint16_t seq_num = LoadUInt16BE(data + 2);
       uint32_t timestamp = LoadUInt32BE(data + 4);
       uint32_t ssrc = LoadUInt32BE(data + 8);
@@ -940,6 +1282,10 @@ void WebrtcTransport::ProcessUdpDataInOwnThread(uint8_t* data,
       // 目的：处理 UDP 传输导致的包乱序问题
       // 参考：cpp_media_server 的 jitterbuffer 实现
       if (jitter_buffer_) {
+        if (webrtc_media_source_ && rtp_packet_count <= 5) {
+          spdlog::info("[W2R_RELAY] WebrtcTransport: Inputting RTP packet #{} to Jitter Buffer (streamId: {}, seq: {}, payload_type: {})", 
+                       rtp_packet_count, stream_id_, seq_num, payload_type);
+        }
         jitter_buffer_->InputRtpPacket(&rtp_packet);
       } else {
         // 如果没有 Jitter Buffer，直接解包（向后兼容）
@@ -1288,7 +1634,9 @@ void WebrtcTransport::OnDtlsTransportSetup(SrtpSession::CipherSuite suite,
   latch_cv_.notify_all();
   
   // 根据场景输出不同的日志
-  if (rtp_receiver_observer_) {
+  // 同时检查 rtp_receiver_observer_ 和 webrtc_media_source_，判断是否为 publisher 模式
+  bool is_publisher = (rtp_receiver_observer_ != nullptr) || (webrtc_media_source_ != nullptr);
+  if (is_publisher) {
     spdlog::info("[W2R_DEBUG] WebrtcTransport::OnDtlsTransportSetup: Connection established (publisher mode), " 
                  "ready to receive RTP/RTCP packets from browser. Waiting for browser to send data...");
     spdlog::info("[W2R_DEBUG] WebrtcTransport::OnDtlsTransportSetup: Note - If browser track is muted, " 
@@ -1299,6 +1647,27 @@ void WebrtcTransport::OnDtlsTransportSetup(SrtpSession::CipherSuite suite,
   } else {
     spdlog::info("[W2R_DEBUG] WebrtcTransport::OnDtlsTransportSetup: Connection established (viewer mode), " 
                  "ready to send RTP packets to browser");
+    // webrtc2webrtc 中继模式：不使用 GOP 缓存，直接转发
+    // 新观察者从连接建立后的下一个包开始接收
+    // 检查是否有媒体源，如果有则说明是拉流端
+    if (!rtp_receiver_observer_ && !webrtc_media_source_) {
+      auto media_source = WebrtcMediaSourceManager::GetInstance().QuerySource(stream_id_);
+      if (media_source) {
+        spdlog::info("[W2R_RELAY] WebrtcTransport: Viewer connection established, waiting for media packets from media source (streamId: {})", stream_id_);
+        spdlog::info("[W2R_RELAY] WebrtcTransport: Media source has {} observers, video packets: {}, audio packets: {}", 
+                     media_source->GetObserverCount(), 
+                     media_source->GetVideoPacketCount(), 
+                     media_source->GetAudioPacketCount());
+
+        if (media_source->RequestKeyFrameFromPublisher("viewer-connection")) {
+          spdlog::info("[W2R_RELAY] WebrtcTransport: Initial PLI sent to publisher for viewer (streamId: {})", stream_id_);
+        } else {
+          spdlog::warn("[W2R_RELAY] WebrtcTransport: Failed to trigger initial keyframe request for viewer (streamId: {})", stream_id_);
+        }
+      } else {
+        spdlog::warn("[W2R_RELAY] WebrtcTransport: Viewer connection established, but media source not found (streamId: {})", stream_id_);
+      }
+    }
   }
 }
 
@@ -1312,7 +1681,23 @@ void WebrtcTransport::OnDtlsTransportShutdown() {
   Shutdown();
 }
 
+void WebrtcTransport::DetachFromMediaSource() {
+  // 提前注销 RTP 观察者，避免析构时媒体源线程仍在访问已销毁的对象
+  // 注意：此方法只影响 webrtc2webrtc 模式，其他模式（rtmp2webrtc、webrtc2rtmp）
+  // 不会设置 webrtc_media_source_as_rtp_observer_，因此不会执行任何操作
+  WebrtcMediaSource* media_source = webrtc_media_source_as_rtp_observer_;
+  if (media_source) {
+    webrtc_media_source_as_rtp_observer_ = nullptr;  // 先清空指针，避免重复调用
+    media_source->DeregisterRtpObserver(this);
+    spdlog::info("[W2R_RELAY] WebrtcTransport: Detached from media source (streamId: {})", stream_id_);
+  }
+}
+
 void WebrtcTransport::Shutdown() {
+  // 提前注销 RTP 观察者，避免媒体源线程在析构过程中访问已销毁的对象
+  // 注意：DetachFromMediaSource() 内部会检查指针，非 webrtc2webrtc 模式不会执行任何操作
+  DetachFromMediaSource();
+  
   {
     std::lock_guard<std::mutex> lock(latch_mutex_);
     latch_count_ = 0;
@@ -1339,6 +1724,16 @@ void WebrtcTransport::OnRtpPacketOutput(RtpPacket* rtp_packet) {
   
   // 从排序后的 RTP 包中提取信息
   uint8_t payload_type = rtp_packet->GetPayloadType();
+  
+  // 如果是 relay 模式，前几个包打印详细日志
+  if (webrtc_media_source_) {
+    static uint32_t jitter_output_count = 0;
+    jitter_output_count++;
+    if (jitter_output_count <= 10) {
+      spdlog::info("[W2R_RELAY] WebrtcTransport: Jitter Buffer output RTP packet #{} (streamId: {}, seq: {}, payload_type: {})", 
+                   jitter_output_count, stream_id_, rtp_packet->GetSequenceNumber(), payload_type);
+    }
+  }
   
   // 根据 payload_type 选择解包器
   if (h264_payload_types_.find(payload_type) != h264_payload_types_.end() && h264_depacketizer_) {
