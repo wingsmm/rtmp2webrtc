@@ -40,6 +40,7 @@ class WebrtcStreamClient extends EventDispatcher {
     this.pc = null;
     this.signallingServerIp = signallingServerIp;
     this.signallingServerPort = signallingServerPort;
+    this.streamId_ = null;  // webrtc2webrtc 拉流的 streamId
   }
 
   /**
@@ -154,6 +155,8 @@ class WebrtcStreamClient extends EventDispatcher {
 
     if (!res.error) {
       console.log("Frontend: WebRTC relay connection established successfully");
+      // 保存 streamId
+      this.streamId_ = streamId;
       var answer = res.data ? res.data.answer : res.answer;
       await this._gotAnswer(answer);
     } else {
@@ -163,7 +166,21 @@ class WebrtcStreamClient extends EventDispatcher {
     }
   }
 
-  close() {
+  async close() {
+    // 如果是 webrtc2webrtc 拉流，先调用停止接口
+    if (this.streamId_) {
+      try {
+        const addr = `http://${this.signallingServerIp}:${this.signallingServerPort}/relay/play/stop`;
+        console.log('WebRTC Client: Calling stop play API, streamId:', this.streamId_);
+        await this._makeAjaxCall('POST', { streamId: this.streamId_ }, addr);
+        console.log('WebRTC Client: Stop play API called successfully');
+      } catch (error) {
+        console.warn('WebRTC Client: Failed to call stop play API:', error);
+        // 即使 API 调用失败，也继续关闭 PeerConnection
+      }
+      this.streamId_ = null;
+    }
+    
     if (this.pc) {
       console.log("Frontend: Closing RTCPeerConnection");
       this.pc.close();

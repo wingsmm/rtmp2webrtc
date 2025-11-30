@@ -94,6 +94,36 @@ uint64_t WebrtcTransportManager::GetAverageDelayMs() {
   return 0;
 }
 
+bool WebrtcTransportManager::RemoveByStreamId(const std::string& stream_id) {
+  std::promise<bool> promise;
+  std::future<bool> future = promise.get_future();
+  
+  message_loop_.post([this, stream_id, &promise]() {
+    bool found = false;
+    for (auto it = webrtc_transports_.begin(); it != webrtc_transports_.end();) {
+      if ((*it)->GetStreamId() == stream_id) {
+        (*it)->Stop();
+        webrtc_transports_.erase(it++);
+        active_client_count_ = webrtc_transports_.size();
+        found = true;
+        spdlog::info("WebrtcTransportManager: Removed transport by streamId: {}", stream_id);
+        break;
+      } else {
+        ++it;
+      }
+    }
+    if (!found) {
+      spdlog::warn("WebrtcTransportManager: Transport not found by streamId: {}", stream_id);
+    }
+    promise.set_value(found);
+  });
+  
+  if (future.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready) {
+    return future.get();
+  }
+  return false;
+}
+
 void WebrtcTransportManager::Stop() {
   work_guard_.reset();
   if (work_thread_.joinable())

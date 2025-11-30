@@ -242,14 +242,14 @@
       }
     }
 
-    function stop() {
+    async function stop() {
       console.log('Frontend: Stop button clicked');
       hideError();
       startPlay.disabled = false;
       stopPlay.disabled = true;
       if (client) {
         console.log('Frontend: Closing WebRTC connection');
-        client.close();
+        await client.close();
         client = null;
         console.log('Frontend: WebRTC connection closed');
       }

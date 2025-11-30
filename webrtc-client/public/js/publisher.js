@@ -50,6 +50,7 @@ class WebrtcPublisher extends EventDispatcher {
     this.videoTrack_ = null;  // 视频轨道引用（用于 getStats）
     this.allTracks_ = [];  // 所有轨道引用（用于状态监控）
     this.getStatsEnabled_ = true;  // getStats 是否可用（失败后禁用）
+    this.streamId_ = null;  // webrtc2webrtc 推流的 streamId
   }
 
   /**
@@ -477,11 +478,28 @@ class WebrtcPublisher extends EventDispatcher {
     await this._gotAnswer(answer);
     console.log('[W2R_DEBUG] WebRTC Publisher: Relay publishing started successfully');
     
+    // 保存 streamId
+    this.streamId_ = receivedStreamId;
+    
     // 触发 onpublish 事件，传递 streamId
     super.dispatchEvent({ type: 'onpublish', data: { streamId: receivedStreamId } });
   }
 
-  close() {
+  async close() {
+    // 如果是 webrtc2webrtc 推流，先调用停止接口
+    if (this.streamId_) {
+      try {
+        const addr = `http://${this.signallingServerIp}:${this.signallingServerPort}/relay/publish/stop`;
+        console.log('WebRTC Publisher: Calling stop publish API, streamId:', this.streamId_);
+        await this._makeAjaxCall('POST', { streamId: this.streamId_ }, addr);
+        console.log('WebRTC Publisher: Stop publish API called successfully');
+      } catch (error) {
+        console.warn('WebRTC Publisher: Failed to call stop publish API:', error);
+        // 即使 API 调用失败，也继续关闭 PeerConnection
+      }
+      this.streamId_ = null;
+    }
+    
     // 清理统计定时器
     if (this.statsInterval_) {
       clearInterval(this.statsInterval_);

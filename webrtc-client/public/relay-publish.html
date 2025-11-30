@@ -402,13 +402,13 @@
       }
     }
 
-    function stopPublishing() {
+    async function stopPublishing() {
       console.log('Stop publishing');
       hideError();
       hideStatus();
       
       if (publisher) {
-        publisher.close();
+        await publisher.close();
         publisher = null;
       }
 

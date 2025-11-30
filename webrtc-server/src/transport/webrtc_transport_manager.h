@@ -47,6 +47,13 @@ class WebrtcTransportManager {
    * @return Average delay in milliseconds, or 0 if no samples.
    */
   uint64_t GetAverageDelayMs();
+
+  /**
+   * @brief 通过 streamId 查找并移除 WebrtcTransport
+   * @param stream_id 流 ID
+   * @return 是否成功找到并移除
+   */
+  bool RemoveByStreamId(const std::string& stream_id);
   
  private:  
   // 私有构造函数，确保单例模式  

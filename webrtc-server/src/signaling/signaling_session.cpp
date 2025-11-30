@@ -448,6 +448,112 @@ void SignalingSession::HandleRequest() {
       response_json = webrtc_server::CreateErrorResponse(
           webrtc_server::ErrorCode::METHOD_NOT_ALLOWED);
     }
+  } else if (target == "/relay/publish/stop") {
+    // webrtc2webrtc 停止推流
+    if (request_.GetMethod() == simple_http::Method::POST) {
+      try {
+        nlohmann::json json = nlohmann::json::parse(request_.GetBody());
+        
+        if (!json.contains("streamId")) {
+          response_json = webrtc_server::CreateErrorResponse(
+              webrtc_server::ErrorCode::INVALID_PARAMETER, "Missing streamId");
+        } else {
+          std::string stream_id = json["streamId"];
+          spdlog::info("[W2R_RELAY] /relay/publish/stop: Stopping publish, streamId: {}", stream_id);
+          
+          // 查找媒体源
+          auto media_source = WebrtcMediaSourceManager::GetInstance().QuerySource(stream_id);
+          if (!media_source) {
+            spdlog::warn("[W2R_RELAY] /relay/publish/stop: Media source not found, streamId: {}", stream_id);
+            response_json = webrtc_server::CreateErrorResponse(
+                webrtc_server::ErrorCode::STREAM_NOT_FOUND, "Media source not found");
+          } else {
+            // 通知所有观看端媒体源已结束
+            media_source->OnMediaSourceEnd();
+            
+            // 移除推流端的 WebrtcTransport
+            bool removed = WebrtcTransportManager::GetInstance().RemoveByStreamId(stream_id);
+            
+            // 移除媒体源
+            WebrtcMediaSourceManager::GetInstance().RemoveSource(stream_id);
+            
+            if (removed) {
+              response_json = webrtc_server::CreateSuccessResponse({
+                {"message", "Publish stopped"},
+                {"streamId", stream_id}
+              });
+              spdlog::info("[W2R_RELAY] /relay/publish/stop: Successfully stopped publish, streamId: {}", stream_id);
+            } else {
+              response_json = webrtc_server::CreateSuccessResponse({
+                {"message", "Publish stopped (transport not found, but media source removed)"},
+                {"streamId", stream_id}
+              });
+              spdlog::warn("[W2R_RELAY] /relay/publish/stop: Transport not found, but media source removed, streamId: {}", stream_id);
+            }
+          }
+        }
+      } catch (const nlohmann::json::exception& e) {
+        spdlog::error("Failed to parse JSON: {}", e.what());
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::JSON_PARSE_ERROR, e.what());
+      } catch (const std::exception& e) {
+        spdlog::error("Unexpected error: {}", e.what());
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::INTERNAL_ERROR, e.what());
+      }
+    } else {
+      response_json = webrtc_server::CreateErrorResponse(
+          webrtc_server::ErrorCode::METHOD_NOT_ALLOWED);
+    }
+  } else if (target == "/relay/play/stop") {
+    // webrtc2webrtc 停止拉流
+    if (request_.GetMethod() == simple_http::Method::POST) {
+      try {
+        nlohmann::json json = nlohmann::json::parse(request_.GetBody());
+        
+        if (!json.contains("streamId")) {
+          response_json = webrtc_server::CreateErrorResponse(
+              webrtc_server::ErrorCode::INVALID_PARAMETER, "Missing streamId");
+        } else {
+          std::string stream_id = json["streamId"];
+          spdlog::info("[W2R_RELAY] /relay/play/stop: Stopping play, streamId: {}", stream_id);
+          
+          // 查找媒体源
+          auto media_source = WebrtcMediaSourceManager::GetInstance().QuerySource(stream_id);
+          if (!media_source) {
+            spdlog::warn("[W2R_RELAY] /relay/play/stop: Media source not found, streamId: {}", stream_id);
+            response_json = webrtc_server::CreateErrorResponse(
+                webrtc_server::ErrorCode::STREAM_NOT_FOUND, "Media source not found");
+          } else {
+            // 移除观看端的 WebrtcTransport（会自动从媒体源注销 RTP 观察者）
+            bool removed = WebrtcTransportManager::GetInstance().RemoveByStreamId(stream_id);
+            
+            if (removed) {
+              response_json = webrtc_server::CreateSuccessResponse({
+                {"message", "Play stopped"},
+                {"streamId", stream_id}
+              });
+              spdlog::info("[W2R_RELAY] /relay/play/stop: Successfully stopped play, streamId: {}", stream_id);
+            } else {
+              response_json = webrtc_server::CreateErrorResponse(
+                  webrtc_server::ErrorCode::STREAM_NOT_FOUND, "Transport not found");
+              spdlog::warn("[W2R_RELAY] /relay/play/stop: Transport not found, streamId: {}", stream_id);
+            }
+          }
+        }
+      } catch (const nlohmann::json::exception& e) {
+        spdlog::error("Failed to parse JSON: {}", e.what());
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::JSON_PARSE_ERROR, e.what());
+      } catch (const std::exception& e) {
+        spdlog::error("Unexpected error: {}", e.what());
+        response_json = webrtc_server::CreateErrorResponse(
+            webrtc_server::ErrorCode::INTERNAL_ERROR, e.what());
+      }
+    } else {
+      response_json = webrtc_server::CreateErrorResponse(
+          webrtc_server::ErrorCode::METHOD_NOT_ALLOWED);
+    }
   } else if (target.find("/publish/") == 0 && target.find("/record/start") != std::string::npos) {
     // /publish/{pusherId}/record/start
     if (request_.GetMethod() == simple_http::Method::POST) {

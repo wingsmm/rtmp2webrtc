@@ -60,6 +60,11 @@ class WebrtcTransport : public std::enable_shared_from_this<WebrtcTransport>,
    */
   uint64_t GetPliRequestCount() const { return pli_request_count_.load(); }
 
+  /**
+   * @brief 获取流 ID
+   */
+  const std::string& GetStreamId() const { return stream_id_; }
+
   // RTP 接收端观察者接口
   class RtpReceiverObserver {
    public:
