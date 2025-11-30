@@ -119,7 +119,7 @@
     <input id="inputPort" type="text" value="8000" placeholder="Server port">
 
     <label>Stream ID (from relay publisher):</label>
-    <input id="streamId" type="text" value="" placeholder="Enter Stream ID">
+    <input id="streamId" type="text" value="0001" placeholder="Enter Stream ID">
   </div>
 
   <div id="errorMessage"></div>
@@ -172,17 +172,32 @@
 
     var client;
     async function start() {
-      if (streamId.value == '') {
-        showError({ message: '请输入 Stream ID' });
+      // 验证 Stream ID 有效性
+      const streamIdValue = streamId.value.trim();
+      if (!streamIdValue) {
+        showError({ message: 'Stream ID 不能为空，请输入 Stream ID' });
+        streamId.focus();
+        return;
+      }
+
+      // 检查 Stream ID 格式：只允许字母、数字、下划线、连字符，长度 1-64
+      const streamIdPattern = /^[a-zA-Z0-9_-]{1,64}$/;
+      if (!streamIdPattern.test(streamIdValue)) {
+        showError({ 
+          message: 'Stream ID 格式无效', 
+          detail: 'Stream ID 只能包含字母、数字、下划线(_)和连字符(-)，长度 1-64 个字符' 
+        });
+        streamId.focus();
+        streamId.select();
         return;
       }
 
       hideError();
-      console.log('Frontend: Start button clicked, streamId:', streamId.value);
+      console.log('Frontend: Start button clicked, streamId:', streamIdValue);
 
       startPlay.disabled = true;
       stopPlay.disabled = false;
-      console.log('Frontend: Starting WebRTC relay connection, streamId:', streamId.value);
+      console.log('Frontend: Starting WebRTC relay connection, streamId:', streamIdValue);
 
       client = new WebrtcStreamClient(inputIp.value, inputPort.value);
       client.addEventListener("onaddstream", (e) => {
@@ -219,7 +234,7 @@
       });
       
       try {
-        await client.connectRelay(streamId.value);
+        await client.connectRelay(streamIdValue);
       } catch (error) {
         showError({ message: 'WebRTC 连接失败', detail: error.message || error });
         startPlay.disabled = false;

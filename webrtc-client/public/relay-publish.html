@@ -145,8 +145,8 @@
     <label>Server Port:</label>
     <input id="inputPort" type="text" value="8000" placeholder="Server port">
 
-    <label>Stream ID (optional, leave empty for auto-generated):</label>
-    <input id="streamId" type="text" value="" placeholder="Stream ID (optional)">
+    <label>Stream ID (required):</label>
+    <input id="streamId" type="text" value="0001" placeholder="Stream ID (required)">
   </div>
 
   <div id="errorMessage"></div>
@@ -348,6 +348,26 @@
         return;
       }
 
+      // 验证 Stream ID 有效性
+      const streamId = streamIdInput.value.trim();
+      if (!streamId) {
+        showError({ message: 'Stream ID 不能为空，请输入 Stream ID' });
+        streamIdInput.focus();
+        return;
+      }
+
+      // 检查 Stream ID 格式：只允许字母、数字、下划线、连字符，长度 1-64
+      const streamIdPattern = /^[a-zA-Z0-9_-]{1,64}$/;
+      if (!streamIdPattern.test(streamId)) {
+        showError({ 
+          message: 'Stream ID 格式无效', 
+          detail: 'Stream ID 只能包含字母、数字、下划线(_)和连字符(-)，长度 1-64 个字符' 
+        });
+        streamIdInput.focus();
+        streamIdInput.select();
+        return;
+      }
+
       hideError();
       hideStatus();
       showStatus('正在连接服务器并开始推流...', 'info');
@@ -356,9 +376,9 @@
         publisher = new WebrtcPublisher(inputIp.value, inputPort.value);
         
         publisher.addEventListener('onpublish', (e) => {
-          const streamId = e.data?.streamId || 'N/A';
-          showStatus('推流已开始！Stream ID: ' + streamId, 'success');
-          updatePublishStatus('publishing', streamId);
+          const receivedStreamId = e.data?.streamId || streamId;
+          showStatus('推流已开始！Stream ID: ' + receivedStreamId, 'success');
+          updatePublishStatus('publishing', receivedStreamId);
         });
 
         publisher.addEventListener('onerror', (e) => {
@@ -366,7 +386,7 @@
           updatePublishStatus('error');
         });
 
-        await publisher.publishRelay(localStream, streamIdInput.value.trim());
+        await publisher.publishRelay(localStream, streamId);
         
       } catch (error) {
         console.error('Failed to start publishing:', error);
